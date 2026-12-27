@@ -5,9 +5,24 @@ const os = require('node:os');
 const path = require('node:path');
 
 const { createApp } = require('../server');
-const { validateRecordInput, isValidStartDate, PLAN_OPTIONS_MAP } = require('../lib/validation');
-const { GoogleSheetsStore, rowToRecord, recordToRow } = require('../lib/googleSheetsStore');
+const {
+  validateRecordInput,
+  isValidStartDate,
+  PLAN_OPTIONS_MAP,
+  SHEET_EXTRA_HEADERS,
+} = require('../lib/validation');
+const {
+  GoogleSheetsStore,
+  rowToRecord,
+  recordToRow,
+  recordToExtraRow,
+  parseAppendedRowNumber,
+} = require('../lib/googleSheetsStore');
 const { AppsScriptStore } = require('../lib/appsScriptStore');
+const { decodeScreenshotPayload, LocalScreenshotStore } = require('../lib/screenshots');
+
+const TINY_PNG_BASE64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
 function createTempDbPath() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'goodsir-test-'));
@@ -51,8 +66,10 @@ test('Validation enforces cascading plans, conditional deliveryEmail/accountStat
     accountStatus: 'ON',
     startDate: '0',
     nextRenewalDate: '0',
+    warrantyTier: 'Yes',
   });
   assert.equal(undeliveredOk.ok, true);
+  assert.equal(undeliveredOk.data.warrantyTier, 'Yes');
   assert.equal(undeliveredOk.data.email, 'tbd@example.com');
   assert.equal(undeliveredOk.data.telegram, '@tbd_user');
   assert.equal(undeliveredOk.data.deliveryEmail, '');
@@ -137,7 +154,7 @@ test('Validation enforces cascading plans, conditional deliveryEmail/accountStat
   }
 });
 
-test('Google Sheets 19-column row serialization round-trips cleanly', () => {
+test('Google Sheets A:S plus AA:AB serialization round-trips cleanly', () => {
   const rec = {
     id: 'GS-123',
     name: '李先生',
@@ -158,11 +175,89 @@ test('Google Sheets 19-column row serialization round-trips cleanly', () => {
     createdAt: '2026-12-09T00:00:00.000Z',
     updatedAt: '2026-12-09T01:00:00.000Z',
     updatedBy: 'goodsir2',
+    warrantyTier: 'Yes',
+    paymentScreenshot: 'https://drive.google.com/file/d/abc123/view',
   };
   const row = recordToRow(rec);
+  const extra = recordToExtraRow(rec);
   assert.equal(row.length, 19);
-  const parsed = rowToRecord(row);
+  assert.deepEqual(extra, ['Yes', 'https://drive.google.com/file/d/abc123/view']);
+  assert.deepEqual(SHEET_EXTRA_HEADERS, ['Warranty Tier', 'Payment Screenshot']);
+  const parsed = rowToRecord(row, extra);
   assert.deepEqual(parsed, rec);
+  assert.equal(parseAppendedRowNumber("'GoodSirRecords'!A12:S12"), 12);
+});
+
+test('Warranty Tier accepts Yes/No and payment screenshot upload payloads', () => {
+  const yes = validateRecordInput({
+    name: '包退款客户',
+    email: 'yes@example.com',
+    plan: 'Claude',
+    planDetail: 'Pro',
+    price: 10,
+    currency: 'CNY',
+    paid: '是',
+    delivered: '否',
+    startDate: '0',
+    nextRenewalDate: '0',
+    warrantyTier: '包退款',
+    paymentScreenshotData: TINY_PNG_BASE64,
+    paymentScreenshotMime: 'image/png',
+  });
+  assert.equal(yes.ok, true);
+  assert.equal(yes.data.warrantyTier, 'Yes');
+  assert.equal(yes.data.paymentScreenshotMime, 'image/png');
+
+  const no = validateRecordInput({
+    name: '不退款客户',
+    email: 'no@example.com',
+    plan: 'TBD',
+    planDetail: '',
+    price: 0,
+    currency: 'CNY',
+    paid: '否',
+    delivered: '否',
+    startDate: '0',
+    nextRenewalDate: '0',
+    warrantyTier: 'No',
+  });
+  assert.equal(no.ok, true);
+  assert.equal(no.data.warrantyTier, 'No');
+  assert.equal(no.data.paymentScreenshot, '');
+
+  const badTier = validateRecordInput({
+    name: '错误档位',
+    email: 'bad@example.com',
+    plan: 'TBD',
+    price: 0,
+    currency: 'CNY',
+    paid: '否',
+    delivered: '否',
+    startDate: '0',
+    nextRenewalDate: '0',
+    warrantyTier: 'Maybe',
+  });
+  assert.equal(badTier.ok, false);
+  assert.ok(badTier.errors.warrantyTier);
+
+  const decoded = decodeScreenshotPayload({
+    paymentScreenshotData: TINY_PNG_BASE64,
+    paymentScreenshotMime: 'image/png',
+  });
+  assert.equal(decoded.mimeType, 'image/png');
+});
+
+test('Apps Script source writes AA:AB and never writes GoodSirRecords columns T:Z', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'google-apps-script', 'Code.gs'), 'utf8');
+  assert.match(src, /EXTRA_COLUMN_START = 27/);
+  assert.match(src, /CORE_COLUMN_COUNT = 19/);
+  assert.match(src, /getRange\(rowIndex, EXTRA_COLUMN_START, 1, EXTRA_HEADERS\.length\)/);
+  assert.match(src, /getRange\(1, EXTRA_COLUMN_START, 1, EXTRA_HEADERS\.length\)/);
+  assert.match(src, /getRange\('T1:Z1'\)\.getValues\(\)/);
+  assert.doesNotMatch(src, /getRange\('T1:Z1'\)\.setValues/);
+  assert.doesNotMatch(src, /!T1:Z/);
+  assert.match(src, /SCREENSHOT_FOLDER_ID/);
+  assert.match(src, /GoodSir Payment Screenshots/);
 });
 
 test('GoogleSheetsStore write queue serializes concurrent mutations in strict order', async () => {
@@ -360,6 +455,99 @@ test('AppsScriptStore handles CRUD and 409 conflict cleanly with 17-column field
   assert.equal(list[0].deliveryEmail, 'a@test.com');
   assert.equal(list[0].accountStatus, 'ON');
   assert.equal(list[0].nextRenewalDate, '12/12/2026');
+});
+
+test('Warranty Tier and payment screenshot upload persist, and edits without a new image keep the URL', async () => {
+  const { dir, file } = createTempDbPath();
+  const screenshotDir = path.join(dir, 'screenshots');
+  const { server } = createApp({
+    adminAccounts: 'sir1:pass111',
+    sessionSecret: 'unit-test-secret',
+    screenshotDir,
+    storeOptions: {
+      storageMode: 'local',
+      localFilePath: file,
+      seedDemo: false,
+    },
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'sir1', password: 'pass111' }),
+    });
+    const cookie = loginRes.headers.get('set-cookie')?.split(';')[0] || '';
+
+    const createRes = await fetch(`${baseUrl}/api/records`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        name: '截图客户',
+        email: 'shot@example.com',
+        plan: 'Claude',
+        planDetail: 'Pro',
+        price: 99,
+        currency: 'CNY',
+        paid: '是',
+        delivered: '否',
+        startDate: '0',
+        nextRenewalDate: '0',
+        warrantyTier: 'Yes',
+        paymentScreenshotData: TINY_PNG_BASE64,
+        paymentScreenshotMime: 'image/png',
+        paymentScreenshotFileName: 'pay.png',
+      }),
+    });
+    assert.equal(createRes.status, 201);
+    const created = (await createRes.json()).record;
+    assert.equal(created.warrantyTier, 'Yes');
+    assert.match(created.paymentScreenshot, /^\/uploads\/screenshots\/[A-Za-z0-9._-]+\.png$/);
+    assert.equal(created.paymentScreenshotData, undefined);
+
+    const imgRes = await fetch(`${baseUrl}${created.paymentScreenshot}`, {
+      headers: { Cookie: cookie },
+    });
+    assert.equal(imgRes.status, 200);
+    assert.equal(imgRes.headers.get('content-type'), 'image/png');
+
+    const unauthImg = await fetch(`${baseUrl}${created.paymentScreenshot}`);
+    assert.equal(unauthImg.status, 401);
+
+    await new Promise((r) => setTimeout(r, 15));
+    const updateRes = await fetch(`${baseUrl}/api/records/${encodeURIComponent(created.id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        name: '截图客户',
+        email: 'shot@example.com',
+        plan: 'Claude',
+        planDetail: 'Max',
+        price: 199,
+        currency: 'CNY',
+        paid: '是',
+        delivered: '否',
+        startDate: '0',
+        nextRenewalDate: '0',
+        warrantyTier: 'No',
+        expectedUpdatedAt: created.updatedAt,
+      }),
+    });
+    assert.equal(updateRes.status, 200);
+    const updated = (await updateRes.json()).record;
+    assert.equal(updated.warrantyTier, 'No');
+    assert.equal(updated.paymentScreenshot, created.paymentScreenshot);
+
+    const store = new LocalScreenshotStore(screenshotDir);
+    assert.ok(store.resolveFile(created.paymentScreenshot.split('/').pop()));
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('AuthManager fails closed when no admin accounts are configured (no default passwords)', async () => {

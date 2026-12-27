@@ -1,18 +1,19 @@
 /**
- * GoodSir Tracker — Google Apps Script Serverless Backend (v6 · 安全加固版)
+ * GoodSir Tracker — Google Apps Script Serverless Backend (v12 · 安全加固版)
  *
  * 零硬编码密码、零硬编码密钥！
  * 所有敏感配置均保存在 Apps Script 的「项目设置 → 脚本属性（Script Properties）」中：
  *   - ADMIN_ACCOUNTS（必填）：格式 `账号1:强密码1,账号2:强密码2,账号3:强密码3,账号4:强密码4`
  *   - TOKEN_SECRET（自动生成）：首次运行时自动生成随机 64 位密钥并写入脚本属性，无需手动填写
  *   - API_SECRET（可选）：仅本地 Node.js 服务端直连时需要
+ *   - SCREENSHOT_FOLDER_ID（可选）：收款截图保存的 Google Drive 文件夹 ID；未配置时自动创建/复用「GoodSir Payment Screenshots」
  *
  * 安全特性：
  * 1. Fail-Closed：未配置 ADMIN_ACCOUNTS 时拒绝任何登录，绝不回退默认弱密码
  * 2. 登录防爆破限流：同一账号连续输错 5 次密码，自动锁定 10 分钟
  * 3. 动态新增管理员密码至少 8 位，使用 1000 轮加盐 SHA-256 哈希存储
  * 4. LockService.getScriptLock() 服务端排队锁 + 乐观锁 409 冲突检测
- * 5. 19 列 GoodSirRecords（A:S）自动无损迁移
+ * 5. GoodSirRecords 仅读写 A:S 与 AA:AB；T:Z 为线上公式/自动化列，绝不写入、覆盖或清空
  */
 
 const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
@@ -34,6 +35,11 @@ const PLAN_OPTIONS_MAP = {
 const ALLOWED_PLANS = ['Claude', 'Gemini', 'ChatGPT', 'Grok', 'TBD'];
 const ALLOWED_YES_NO = ['是', '否'];
 const ALLOWED_ACCOUNT_STATUS = ['ON', 'OFF'];
+const ALLOWED_WARRANTY_TIER = ['Yes', 'No'];
+const SCREENSHOT_FOLDER_NAME = 'GoodSir Payment Screenshots';
+const MAX_SCREENSHOT_BYTES = 2.5 * 1024 * 1024;
+const CORE_COLUMN_COUNT = 19;
+const EXTRA_COLUMN_START = 27;
 
 const RECORD_HEADERS = [
   'ID',
@@ -57,6 +63,8 @@ const RECORD_HEADERS = [
   '最后操作人',
 ];
 
+const EXTRA_HEADERS = ['Warranty Tier', 'Payment Screenshot'];
+
 const ADMIN_HEADERS = ['用户名', '密码哈希', '添加人', '创建时间'];
 
 // ==================== 私有脚本属性读取（绝不写在代码里） ====================
@@ -78,6 +86,10 @@ function getTokenSecret() {
 
 function getApiSecret() {
   return String(getScriptProps().getProperty('API_SECRET') || '').trim();
+}
+
+function getScreenshotFolderId() {
+  return String(getScriptProps().getProperty('SCREENSHOT_FOLDER_ID') || '').trim();
 }
 
 function getConfiguredAdmins() {
@@ -107,7 +119,7 @@ function getConfiguredAdmins() {
 function doGet() {
   return jsonResponse({
     ok: true,
-    service: 'GoodSir Tracker Apps Script v6',
+    service: 'GoodSir Tracker Apps Script v12',
     configured: getConfiguredAdmins().length > 0,
     message: '服务正常运行中，请通过 GoodSir Tracker 打开。',
   });
@@ -190,7 +202,15 @@ function doPost(e) {
     try {
       if (action === 'createRecord') {
         if (isServerSecretValid && req.record) {
-          const created = createRecordRow(req.record);
+          const prepared = attachPaymentScreenshot(req.record, '');
+          if (!prepared.ok) {
+            return jsonResponse({
+              ok: false,
+              status: 400,
+              message: prepared.message,
+            });
+          }
+          const created = createRecordRow(prepared.record);
           return jsonResponse({ ok: true, record: created });
         }
         const validated = validateRecordInput(req.data || req);
@@ -203,8 +223,18 @@ function doPost(e) {
           });
         }
         const now = new Date().toISOString();
+        const recordId = generateRecordId();
+        const screenshot = resolvePaymentScreenshot(validated.data, '', recordId);
+        if (!screenshot.ok) {
+          return jsonResponse({
+            ok: false,
+            status: 400,
+            message: screenshot.message,
+            errors: { paymentScreenshot: screenshot.message },
+          });
+        }
         const record = {
-          id: generateRecordId(),
+          id: recordId,
           name: validated.data.name,
           email: validated.data.email,
           wechat: validated.data.wechat,
@@ -220,6 +250,8 @@ function doPost(e) {
           accountStatus: validated.data.accountStatus,
           startDate: validated.data.startDate,
           nextRenewalDate: validated.data.nextRenewalDate,
+          warrantyTier: validated.data.warrantyTier,
+          paymentScreenshot: screenshot.url,
           createdAt: now,
           updatedAt: now,
           updatedBy: actor,
@@ -695,6 +727,46 @@ function validateRecordInput(payload) {
     errors.nextRenewalDate = '下次续费时间格式需为 DD/MM/YYYY（如 09/01/2027），不确定请填 0';
   }
 
+  const warrantyTier = normalizeWarrantyTier(
+    payload && payload.warrantyTier !== undefined ? payload.warrantyTier : ''
+  );
+  if (warrantyTier && ALLOWED_WARRANTY_TIER.indexOf(warrantyTier) === -1) {
+    errors.warrantyTier = 'Warranty Tier 请选择「包退款」或「不退款」';
+  }
+
+  const paymentScreenshot = String(
+    payload && payload.paymentScreenshot !== undefined ? payload.paymentScreenshot : ''
+  ).trim();
+  if (paymentScreenshot && !isSafePaymentScreenshotUrl(paymentScreenshot)) {
+    errors.paymentScreenshot = '收款截图链接无效';
+  }
+
+  const paymentScreenshotData = String(
+    payload && payload.paymentScreenshotData !== undefined ? payload.paymentScreenshotData : ''
+  ).trim();
+  let paymentScreenshotMime = String(
+    payload && payload.paymentScreenshotMime !== undefined ? payload.paymentScreenshotMime : ''
+  )
+    .trim()
+    .toLowerCase();
+  if (paymentScreenshotMime === 'image/jpg') paymentScreenshotMime = 'image/jpeg';
+  const paymentScreenshotFileName = String(
+    payload && payload.paymentScreenshotFileName !== undefined
+      ? payload.paymentScreenshotFileName
+      : ''
+  ).trim();
+
+  if (paymentScreenshotData) {
+    if (paymentScreenshotData.length > 3600000) {
+      errors.paymentScreenshot = '收款截图过大，请压缩后再上传';
+    } else if (
+      paymentScreenshotMime &&
+      ['image/jpeg', 'image/png', 'image/webp'].indexOf(paymentScreenshotMime) === -1
+    ) {
+      errors.paymentScreenshot = '收款截图仅支持 PNG / JPG / WebP 图片';
+    }
+  }
+
   const keys = Object.keys(errors);
   if (keys.length > 0) {
     return { ok: false, errors: errors, message: errors[keys[0]] };
@@ -718,8 +790,31 @@ function validateRecordInput(payload) {
       accountStatus: accountStatus,
       startDate: startDate,
       nextRenewalDate: nextRenewalDate,
+      warrantyTier: warrantyTier,
+      paymentScreenshot: paymentScreenshot,
+      paymentScreenshotData: paymentScreenshotData,
+      paymentScreenshotMime: paymentScreenshotMime,
+      paymentScreenshotFileName: paymentScreenshotFileName,
     },
   };
+}
+
+function normalizeWarrantyTier(value) {
+  const raw = String(value || '').trim();
+  if (!raw) return '';
+  if (raw === '包退款' || raw.toLowerCase() === 'yes') return 'Yes';
+  if (raw === '不退款' || raw.toLowerCase() === 'no') return 'No';
+  return raw;
+}
+
+function isSafePaymentScreenshotUrl(value) {
+  const url = String(value || '').trim();
+  if (!url) return true;
+  if (url.length > 500) return false;
+  if (url.indexOf('/uploads/screenshots/') === 0) {
+    return /^\/uploads\/screenshots\/[A-Za-z0-9._-]{1,120}$/.test(url);
+  }
+  return /^https:\/\/(drive\.google\.com|docs\.google\.com)\//i.test(url);
 }
 
 function generateRecordId() {
@@ -739,6 +834,24 @@ function styleHeaderRow(sheet, headers) {
   sheet.setFrozenRows(1);
 }
 
+function styleExtraHeaderRow(sheet) {
+  const extraRange = sheet.getRange(1, EXTRA_COLUMN_START, 1, EXTRA_HEADERS.length);
+  extraRange.setValues([EXTRA_HEADERS]);
+  extraRange.setFontWeight('bold');
+  extraRange.setBackground('#153B2E');
+  extraRange.setFontColor('#FFFDF8');
+}
+
+function ensureExtraHeaders(sheet) {
+  const extraRow = sheet.getRange(1, EXTRA_COLUMN_START, 1, EXTRA_HEADERS.length).getValues()[0];
+  if (
+    String(extraRow[0] || '') !== EXTRA_HEADERS[0] ||
+    String(extraRow[1] || '') !== EXTRA_HEADERS[1]
+  ) {
+    styleExtraHeaderRow(sheet);
+  }
+}
+
 function ensureRecordsSheet() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   let sheet = ss.getSheetByName(RECORDS_SHEET_NAME);
@@ -747,25 +860,46 @@ function ensureRecordsSheet() {
   }
   const lastCol = RECORD_HEADERS.length;
   let firstRow = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
+  const protectedAutomationHeaders = sheet.getRange('T1:Z1').getValues()[0];
+  let hasProtectedAutomationColumns = false;
+  for (let i = 0; i < protectedAutomationHeaders.length; i++) {
+    if (String(protectedAutomationHeaders[i] || '').trim()) {
+      hasProtectedAutomationColumns = true;
+      break;
+    }
+  }
 
   // 自动无损迁移 1：旧 13 列表（F1 === 方案价格）-> 插入「具体计划」
-  if (String(firstRow[0] || '') === 'ID' && String(firstRow[5] || '') === '方案价格') {
+  if (
+    !hasProtectedAutomationColumns &&
+    String(firstRow[0] || '') === 'ID' &&
+    String(firstRow[5] || '') === '方案价格'
+  ) {
     sheet.insertColumnAfter(5);
     firstRow = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
   }
 
   // 自动无损迁移 2：旧 14 列表（K1 === 方案开始时间）-> 插入「交付号邮箱」「账号状态」「下次续费时间」
-  if (String(firstRow[0] || '') === 'ID' && String(firstRow[10] || '') === '方案开始时间') {
+  if (
+    !hasProtectedAutomationColumns &&
+    String(firstRow[0] || '') === 'ID' &&
+    String(firstRow[10] || '') === '方案开始时间'
+  ) {
     sheet.insertColumnsAfter(10, 2);
     sheet.insertColumnAfter(13);
     firstRow = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
   }
 
   // 自动无损迁移 3：旧 17 列表（C1 === 微信号）-> 插入 C「Email」与 E「Telegram账号」
-  if (String(firstRow[0] || '') === 'ID' && String(firstRow[2] || '') === '微信号') {
+  if (
+    !hasProtectedAutomationColumns &&
+    String(firstRow[0] || '') === 'ID' &&
+    String(firstRow[2] || '') === '微信号'
+  ) {
     sheet.insertColumnAfter(2);
     sheet.insertColumnAfter(4);
     styleHeaderRow(sheet, RECORD_HEADERS);
+    ensureExtraHeaders(sheet);
     return sheet;
   }
 
@@ -777,6 +911,7 @@ function ensureRecordsSheet() {
   ) {
     styleHeaderRow(sheet, RECORD_HEADERS);
   }
+  ensureExtraHeaders(sheet);
   return sheet;
 }
 
@@ -808,8 +943,9 @@ function formatCellAsText(value) {
   return String(value);
 }
 
-function rowToRecord(row) {
+function rowToRecord(row, extraRow) {
   const priceNum = Number(row[8]);
+  const extra = extraRow || [];
   return {
     id: formatCellAsText(row[0]).trim(),
     name: formatCellAsText(row[1]),
@@ -830,6 +966,8 @@ function rowToRecord(row) {
     createdAt: formatCellAsText(row[16]),
     updatedAt: formatCellAsText(row[17]),
     updatedBy: formatCellAsText(row[18]),
+    warrantyTier: formatCellAsText(extra[0]).trim(),
+    paymentScreenshot: formatCellAsText(extra[1]).trim(),
   };
 }
 
@@ -858,23 +996,36 @@ function recordToRow(r) {
 }
 
 function writeRecordRow(sheet, rowIndex, record) {
-  const range = sheet.getRange(rowIndex, 1, 1, RECORD_HEADERS.length);
+  const range = sheet.getRange(rowIndex, 1, 1, CORE_COLUMN_COUNT);
   const formats = [
     ['@', '@', '@', '@', '@', '@', '@', '@', '0.##', '@', '@', '@', '@', '@', '@', '@', '@', '@', '@'],
   ];
   range.setNumberFormats(formats);
   range.setValues([recordToRow(record)]);
+
+  const extraRange = sheet.getRange(rowIndex, EXTRA_COLUMN_START, 1, EXTRA_HEADERS.length);
+  extraRange.setNumberFormats([['@', '@']]);
+  extraRange.setValues([[String(record.warrantyTier || ''), String(record.paymentScreenshot || '')]]);
+}
+
+function readRecordRows(sheet) {
+  const lastRow = sheet.getLastRow();
+  if (lastRow <= 1) {
+    return { coreRows: [], extraRows: [] };
+  }
+  return {
+    coreRows: sheet.getRange(2, 1, lastRow - 1, CORE_COLUMN_COUNT).getValues(),
+    extraRows: sheet.getRange(2, EXTRA_COLUMN_START, lastRow - 1, EXTRA_HEADERS.length).getValues(),
+  };
 }
 
 function listRecords() {
   const sheet = ensureRecordsSheet();
-  const lastRow = sheet.getLastRow();
-  if (lastRow <= 1) return [];
-  const rows = sheet.getRange(2, 1, lastRow - 1, RECORD_HEADERS.length).getValues();
+  const packed = readRecordRows(sheet);
   const list = [];
-  for (let i = 0; i < rows.length; i++) {
-    if (String(rows[i][0] || '').trim()) {
-      list.push(rowToRecord(rows[i]));
+  for (let i = 0; i < packed.coreRows.length; i++) {
+    if (String(packed.coreRows[i][0] || '').trim()) {
+      list.push(rowToRecord(packed.coreRows[i], packed.extraRows[i] || []));
     }
   }
   return list;
@@ -893,7 +1044,8 @@ function updateRecord(id, data, expectedUpdatedAt, actor) {
   if (lastRow <= 1) {
     return { ok: false, status: 404, message: '未找到该条记录。' };
   }
-  const rows = sheet.getRange(2, 1, lastRow - 1, RECORD_HEADERS.length).getValues();
+  const packed = readRecordRows(sheet);
+  const rows = packed.coreRows;
   let foundIdx = -1;
   for (let i = 0; i < rows.length; i++) {
     if (String(rows[i][0] || '').trim() === String(id || '').trim()) {
@@ -905,7 +1057,7 @@ function updateRecord(id, data, expectedUpdatedAt, actor) {
     return { ok: false, status: 404, message: '未找到该条记录。' };
   }
 
-  const existing = rowToRecord(rows[foundIdx]);
+  const existing = rowToRecord(rows[foundIdx], packed.extraRows[foundIdx] || []);
   if (expectedUpdatedAt && existing.updatedAt && existing.updatedAt !== expectedUpdatedAt) {
     return {
       ok: false,
@@ -916,6 +1068,20 @@ function updateRecord(id, data, expectedUpdatedAt, actor) {
         '该记录已被其他管理员更新' +
         (existing.updatedBy ? '（操作人：' + existing.updatedBy + '）' : '') +
         '，请加载最新数据后再修改。',
+    };
+  }
+
+  const screenshot = resolvePaymentScreenshot(
+    data,
+    existing.paymentScreenshot || '',
+    existing.id
+  );
+  if (!screenshot.ok) {
+    return {
+      ok: false,
+      status: 400,
+      message: screenshot.message,
+      errors: { paymentScreenshot: screenshot.message },
     };
   }
 
@@ -936,6 +1102,8 @@ function updateRecord(id, data, expectedUpdatedAt, actor) {
     accountStatus: data.accountStatus,
     startDate: data.startDate,
     nextRenewalDate: data.nextRenewalDate,
+    warrantyTier: data.warrantyTier || '',
+    paymentScreenshot: screenshot.url,
     createdAt: existing.createdAt,
     updatedAt: new Date().toISOString(),
     updatedBy: actor || existing.updatedBy || '',
@@ -957,6 +1125,113 @@ function deleteRecord(id) {
     }
   }
   return false;
+}
+
+function getScreenshotFolder() {
+  const configuredId = getScreenshotFolderId();
+  if (configuredId) {
+    return DriveApp.getFolderById(configuredId);
+  }
+  const existing = DriveApp.getFoldersByName(SCREENSHOT_FOLDER_NAME);
+  const folder = existing.hasNext() ? existing.next() : DriveApp.createFolder(SCREENSHOT_FOLDER_NAME);
+  try {
+    getScriptProps().setProperty('SCREENSHOT_FOLDER_ID', folder.getId());
+  } catch (err) {
+    // Folder reuse still works even if Script Properties cannot be updated.
+  }
+  return folder;
+}
+
+function detectScreenshotMime(bytes) {
+  if (!bytes || bytes.length < 12) return '';
+  const b0 = bytes[0] & 0xff;
+  const b1 = bytes[1] & 0xff;
+  const b2 = bytes[2] & 0xff;
+  const b3 = bytes[3] & 0xff;
+  if (b0 === 0xff && b1 === 0xd8 && b2 === 0xff) return 'image/jpeg';
+  if (b0 === 0x89 && b1 === 0x50 && b2 === 0x4e && b3 === 0x47) return 'image/png';
+  const riff =
+    String.fromCharCode(b0, b1, bytes[2] & 0xff, bytes[3] & 0xff) === 'RIFF' &&
+    String.fromCharCode(bytes[8] & 0xff, bytes[9] & 0xff, bytes[10] & 0xff, bytes[11] & 0xff) ===
+      'WEBP';
+  if (riff) return 'image/webp';
+  return '';
+}
+
+function screenshotExtension(mime) {
+  if (mime === 'image/png') return 'png';
+  if (mime === 'image/webp') return 'webp';
+  return 'jpg';
+}
+
+function savePaymentScreenshotFile(data, recordId) {
+  const raw = String(data.paymentScreenshotData || '').trim();
+  if (!raw) return { ok: true, url: '' };
+
+  const dataUrlMatch = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([\s\S]+)$/.exec(raw);
+  const base64 = (dataUrlMatch ? dataUrlMatch[2] : raw).replace(/\s+/g, '');
+  let bytes;
+  try {
+    bytes = Utilities.base64Decode(base64);
+  } catch (err) {
+    return { ok: false, message: '收款截图无法解析' };
+  }
+  if (!bytes || !bytes.length) {
+    return { ok: false, message: '收款截图数据为空' };
+  }
+  if (bytes.length > MAX_SCREENSHOT_BYTES) {
+    return { ok: false, message: '收款截图过大，请压缩后再上传（上限约 2.5MB）' };
+  }
+
+  const detected = detectScreenshotMime(bytes);
+  if (!detected) {
+    return { ok: false, message: '收款截图仅支持 PNG / JPG / WebP 图片' };
+  }
+
+  const folder = getScreenshotFolder();
+  const safeId = String(recordId || 'shot').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) || 'shot';
+  const fileName =
+    safeId +
+    '-' +
+    Date.now() +
+    '-' +
+    Utilities.getUuid().replace(/-/g, '').slice(0, 8) +
+    '.' +
+    screenshotExtension(detected);
+  const blob = Utilities.newBlob(bytes, detected, fileName);
+  const file = folder.createFile(blob);
+  try {
+    file.setSharing(DriveApp.Access.PRIVATE, DriveApp.Permission.NONE);
+  } catch (err) {
+    // Newly created Drive files are private by default.
+  }
+  return { ok: true, url: file.getUrl() };
+}
+
+function resolvePaymentScreenshot(data, existingUrl, recordId) {
+  if (data && data.paymentScreenshotData) {
+    return savePaymentScreenshotFile(data, recordId);
+  }
+  const incomingUrl = String((data && data.paymentScreenshot) || '').trim();
+  if (incomingUrl) return { ok: true, url: incomingUrl };
+  return { ok: true, url: String(existingUrl || '') };
+}
+
+function attachPaymentScreenshot(record, existingUrl) {
+  const screenshot = resolvePaymentScreenshot(record || {}, existingUrl, record && record.id);
+  if (!screenshot.ok) return screenshot;
+  const next = {};
+  const src = record || {};
+  const keys = Object.keys(src);
+  for (let i = 0; i < keys.length; i++) {
+    next[keys[i]] = src[keys[i]];
+  }
+  next.warrantyTier = normalizeWarrantyTier(src.warrantyTier);
+  next.paymentScreenshot = screenshot.url;
+  delete next.paymentScreenshotData;
+  delete next.paymentScreenshotMime;
+  delete next.paymentScreenshotFileName;
+  return { ok: true, record: next };
 }
 
 function listDynamicAdminsRaw() {

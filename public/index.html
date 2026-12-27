@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Noto+Serif+SC:wght@500;700;900&family=Playfair+Display:ital,wght@0,600;0,800;1,600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./css/style.css?v=11" />
+  <link rel="stylesheet" href="./css/style.css?v=12" />
 </head>
 <body>
   <!-- Toast Notifications -->
@@ -426,6 +426,45 @@
                 <span class="field-error" data-error-for="delivered"></span>
               </div>
 
+              <div class="field-group">
+                <label>Warranty Tier <span class="req-badge">必填</span></label>
+                <div class="toggle-pair" role="radiogroup" aria-label="Warranty Tier">
+                  <label class="toggle-chip toggle-yes">
+                    <input type="radio" name="warrantyTier" value="Yes" />
+                    <span>包退款</span>
+                  </label>
+                  <label class="toggle-chip toggle-no">
+                    <input type="radio" name="warrantyTier" value="No" checked />
+                    <span>不退款</span>
+                  </label>
+                </div>
+                <span class="field-error" data-error-for="warrantyTier"></span>
+              </div>
+
+              <div class="field-group field-span-2">
+                <label for="reg-screenshot">
+                  收款截图上传 <span class="opt-badge">选填</span>
+                </label>
+                <div class="screenshot-uploader" data-screenshot-prefix="reg">
+                  <input
+                    id="reg-screenshot"
+                    class="screenshot-file-input"
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                  />
+                  <div class="screenshot-preview-box hidden" id="reg-screenshot-preview-box">
+                    <img id="reg-screenshot-preview" alt="收款截图预览" />
+                    <div class="screenshot-preview-actions">
+                      <button type="button" class="btn btn-outline btn-xs" data-clear-screenshot="reg">
+                        移除截图
+                      </button>
+                    </div>
+                  </div>
+                  <p class="screenshot-hint">支持 PNG / JPG / WebP，选择后可先预览，提交时自动压缩上传。</p>
+                </div>
+                <span class="field-error" data-error-for="paymentScreenshot"></span>
+              </div>
+
               <!-- Conditional Delivery Fields (Visible only when 是否交付 === 是) -->
               <div id="reg-delivery-extra" class="conditional-box field-span-2 hidden">
                 <div class="conditional-box-title">交付账号信息</div>
@@ -543,6 +582,7 @@
                 <div class="slip-stamps">
                   <span class="wax-stamp stamp-unpaid" id="preview-paid">未支付</span>
                   <span class="wax-stamp stamp-pending" id="preview-delivered">未交付</span>
+                  <span class="wax-stamp stamp-paid" id="preview-warranty">不退款</span>
                   <span class="wax-stamp stamp-paid hidden" id="preview-status">ON</span>
                 </div>
 
@@ -676,6 +716,7 @@
               <option value="currency">币种</option>
               <option value="paid">是否支付</option>
               <option value="delivered">是否交付</option>
+              <option value="warrantyTier">Warranty Tier</option>
               <option value="deliveryEmail">交付号邮箱</option>
               <option value="accountStatus">账号状态</option>
               <option value="startDate">方案开始时间</option>
@@ -764,6 +805,12 @@
                       <span>交付</span><span class="sort-arrow">⇅</span>
                     </button>
                   </th>
+                  <th>
+                    <button type="button" class="sort-btn" data-sort-field="warrantyTier">
+                      <span>Warranty Tier</span><span class="sort-arrow">⇅</span>
+                    </button>
+                  </th>
+                  <th>收款截图</th>
                   <th>
                     <button type="button" class="sort-btn" data-sort-field="deliveryEmail">
                       <span>交付号邮箱</span><span class="sort-arrow">⇅</span>
@@ -984,6 +1031,46 @@
               <span class="field-error" data-edit-error-for="delivered"></span>
             </div>
 
+            <div class="field-group">
+              <label>Warranty Tier <span class="req-badge">必填</span></label>
+              <div class="toggle-pair" role="radiogroup" aria-label="Warranty Tier">
+                <label class="toggle-chip toggle-yes">
+                  <input type="radio" name="warrantyTier" value="Yes" />
+                  <span>包退款</span>
+                </label>
+                <label class="toggle-chip toggle-no">
+                  <input type="radio" name="warrantyTier" value="No" />
+                  <span>不退款</span>
+                </label>
+              </div>
+              <span class="field-error" data-edit-error-for="warrantyTier"></span>
+            </div>
+
+            <div class="field-group field-span-2">
+              <label for="edit-screenshot">
+                收款截图上传 <span class="opt-badge">选填</span>
+              </label>
+              <div class="screenshot-uploader" data-screenshot-prefix="edit">
+                <input
+                  id="edit-screenshot"
+                  class="screenshot-file-input"
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                />
+                <div class="screenshot-preview-box hidden" id="edit-screenshot-preview-box">
+                  <img id="edit-screenshot-preview" alt="收款截图预览" />
+                  <div class="screenshot-preview-actions">
+                    <a id="edit-screenshot-link" class="screenshot-link hidden" href="#" target="_blank" rel="noopener noreferrer">查看已保存截图</a>
+                    <button type="button" class="btn btn-outline btn-xs" data-clear-screenshot="edit">
+                      移除新选截图
+                    </button>
+                  </div>
+                </div>
+                <p class="screenshot-hint">不选择新图片时，将保留原来的收款截图。</p>
+              </div>
+              <span class="field-error" data-edit-error-for="paymentScreenshot"></span>
+            </div>
+
             <!-- Conditional Delivery Fields in Edit Modal -->
             <div id="edit-delivery-extra" class="conditional-box field-span-2 hidden">
               <div class="conditional-box-title">交付账号信息</div>
@@ -1094,7 +1181,7 @@
           <h4>安全连接与更新说明：</h4>
           <ol>
             <li>管理员账号密码仅保存在你的 Google Sheet → <strong>Apps Script → 项目设置 → 脚本属性</strong>（<code>ADMIN_ACCOUNTS</code>），绝不写入代码仓库。</li>
-            <li>当前前端版本：<code>v11</code>，打开 App 会自动检查更新；若仍显示旧缓存，点下方按钮一键清除并重载。</li>
+            <li>当前前端版本：<code>v12</code>，打开 App 会自动检查更新；若仍显示旧缓存，点下方按钮一键清除并重载。</li>
           </ol>
         </div>
       </div>
@@ -1162,7 +1249,28 @@
     </div>
   </div>
 
-  <script src="./js/config.js?v=11" defer></script>
-  <script src="./js/app.js?v=11" defer></script>
+  <!-- Screenshot preview modal -->
+  <div id="screenshot-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="screenshot-modal-title">
+    <div class="modal-dialog modal-md">
+      <div class="modal-header">
+        <div>
+          <h3 id="screenshot-modal-title">收款截图</h3>
+        </div>
+        <button type="button" class="modal-close-btn" data-close-modal="screenshot-modal" aria-label="关闭">✕</button>
+      </div>
+      <div class="modal-body screenshot-modal-body">
+        <img id="screenshot-modal-image" alt="收款截图" class="screenshot-modal-image" />
+        <p class="muted-note">
+          <a id="screenshot-modal-link" href="#" target="_blank" rel="noopener noreferrer">在新窗口打开原图</a>
+        </p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-primary" data-close-modal="screenshot-modal">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="./js/config.js?v=12" defer></script>
+  <script src="./js/app.js?v=12" defer></script>
 </body>
 </html>

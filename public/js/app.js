@@ -34,8 +34,14 @@
     accountStatus: '账号状态',
     startDate: '方案开始时间',
     nextRenewalDate: '下次续费时间',
+    warrantyTier: 'Warranty Tier',
+    paymentScreenshot: '收款截图',
     updatedBy: '操作人',
   };
+
+  const SCREENSHOT_MAX_EDGE = 1600;
+  const SCREENSHOT_MAX_BYTES = 900 * 1024;
+  const ALLOWED_SCREENSHOT_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
 
   const PLAN_RANK = { TBD: 0, Grok: 1, ChatGPT: 2, Gemini: 3, Claude: 4 };
   const AUTO_REFRESH_INTERVAL_MS = 30000;
@@ -87,6 +93,11 @@
     editingUpdatedAt: null,
     conflictLatestRecord: null,
     deletingId: null,
+    pendingScreenshots: {
+      reg: null,
+      edit: null,
+    },
+    existingEditScreenshot: '',
     quipIndex: 0,
     lastSyncAt: 0,
     autoRefreshTimer: null,
@@ -162,6 +173,159 @@
 
   function isValidEmail(value) {
     return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+  }
+
+  function warrantyTierLabel(value) {
+    if (value === 'Yes') return '包退款';
+    if (value === 'No') return '不退款';
+    return '未设置';
+  }
+
+  function screenshotHref(url) {
+    return String(url || '').trim();
+  }
+
+  function blobToBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = String(reader.result || '');
+        const comma = result.indexOf(',');
+        resolve(comma >= 0 ? result.slice(comma + 1) : result);
+      };
+      reader.onerror = () => reject(new Error('读取截图失败'));
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  function canvasToBlob(canvas, type, quality) {
+    return new Promise((resolve) => {
+      canvas.toBlob((blob) => resolve(blob), type, quality);
+    });
+  }
+
+  async function compressScreenshotFile(file) {
+    if (!file) throw new Error('请选择收款截图');
+    const type = String(file.type || '').toLowerCase();
+    if (!ALLOWED_SCREENSHOT_TYPES.includes(type) && type !== 'image/jpg') {
+      throw new Error('收款截图仅支持 PNG / JPG / WebP 图片');
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      throw new Error('收款截图过大，请选择 8MB 以内的图片');
+    }
+
+    const bitmap = await createImageBitmap(file);
+    let width = bitmap.width;
+    let height = bitmap.height;
+    const maxEdge = Math.max(width, height);
+    if (maxEdge > SCREENSHOT_MAX_EDGE) {
+      const scale = SCREENSHOT_MAX_EDGE / maxEdge;
+      width = Math.max(1, Math.round(width * scale));
+      height = Math.max(1, Math.round(height * scale));
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(bitmap, 0, 0, width, height);
+    if (bitmap.close) bitmap.close();
+
+    let quality = 0.82;
+    let blob = await canvasToBlob(canvas, 'image/jpeg', quality);
+    while (blob && blob.size > SCREENSHOT_MAX_BYTES && quality > 0.5) {
+      quality -= 0.1;
+      blob = await canvasToBlob(canvas, 'image/jpeg', quality);
+    }
+    if (!blob) throw new Error('收款截图压缩失败，请换一张图片重试');
+    if (blob.size > 2.4 * 1024 * 1024) {
+      throw new Error('收款截图压缩后仍然过大，请换一张更小的图片');
+    }
+
+    const dataBase64 = await blobToBase64(blob);
+    return {
+      mimeType: 'image/jpeg',
+      fileName: String(file.name || 'payment-screenshot.jpg').replace(/\.[^.]+$/, '') + '.jpg',
+      dataBase64,
+      previewUrl: URL.createObjectURL(blob),
+    };
+  }
+
+  function renderScreenshotPreview(prefix, previewUrl, existingUrl) {
+    const box = $(`${prefix}-screenshot-preview-box`);
+    const img = $(`${prefix}-screenshot-preview`);
+    const link = $(`${prefix}-screenshot-link`);
+    if (!box || !img) return;
+    const src = previewUrl || existingUrl || '';
+    if (!src) {
+      box.classList.add('hidden');
+      img.removeAttribute('src');
+      if (link) link.classList.add('hidden');
+      return;
+    }
+    img.src = src;
+    box.classList.remove('hidden');
+    if (link) {
+      if (existingUrl && !previewUrl) {
+        link.href = existingUrl;
+        link.classList.remove('hidden');
+      } else {
+        link.classList.add('hidden');
+      }
+    }
+  }
+
+  function clearPendingScreenshot(prefix, { keepExisting = false } = {}) {
+    const pending = state.pendingScreenshots[prefix];
+    if (pending && pending.previewUrl) {
+      URL.revokeObjectURL(pending.previewUrl);
+    }
+    state.pendingScreenshots[prefix] = null;
+    const input = $(`${prefix}-screenshot`);
+    if (input) input.value = '';
+    renderScreenshotPreview(
+      prefix,
+      '',
+      keepExisting && prefix === 'edit' ? state.existingEditScreenshot : ''
+    );
+  }
+
+  async function handleScreenshotFileChange(prefix, file) {
+    if (!file) {
+      clearPendingScreenshot(prefix, { keepExisting: prefix === 'edit' });
+      return;
+    }
+    try {
+      const compressed = await compressScreenshotFile(file);
+      const previous = state.pendingScreenshots[prefix];
+      if (previous && previous.previewUrl) URL.revokeObjectURL(previous.previewUrl);
+      state.pendingScreenshots[prefix] = compressed;
+      renderScreenshotPreview(prefix, compressed.previewUrl, '');
+      if (prefix === 'reg') updatePreviewSlip();
+    } catch (err) {
+      clearPendingScreenshot(prefix, { keepExisting: prefix === 'edit' });
+      showToast(err.message || '截图处理失败', 'error');
+    }
+  }
+
+  function openScreenshotModal(url) {
+    const href = screenshotHref(url);
+    if (!href) return;
+    const img = $('screenshot-modal-image');
+    const link = $('screenshot-modal-link');
+    img.src = href;
+    img.onerror = () => {
+      img.removeAttribute('src');
+    };
+    link.href = href;
+    $('screenshot-modal').classList.remove('hidden');
+    document.body.style.overflow = 'hidden';
+  }
+
+  function renderScreenshotCell(url) {
+    const href = screenshotHref(url);
+    if (!href) return `<span class="cell-muted">—</span>`;
+    return `<button type="button" class="screenshot-thumb-btn" data-view-screenshot="${escapeHtml(href)}" title="查看收款截图">查看截图</button>`;
   }
 
   function parseDateForSort(value) {
@@ -368,7 +532,7 @@
   function enterLoginView() {
     stopAutoRefresh();
     state.user = null;
-    ['edit-modal', 'delete-modal', 'sheets-modal', 'admins-modal'].forEach(closeModal);
+    ['edit-modal', 'delete-modal', 'sheets-modal', 'admins-modal', 'screenshot-modal'].forEach(closeModal);
     $('app-view').classList.add('hidden');
     $('login-view').classList.remove('hidden');
     $('login-password').value = '';
@@ -656,6 +820,7 @@
         delivered === '是' ? String(fd.get('accountStatus') ?? '').trim().toUpperCase() : '',
       startDate: String(fd.get('startDate') ?? '').trim(),
       nextRenewalDate: String(fd.get('nextRenewalDate') ?? '').trim(),
+      warrantyTier: String(fd.get('warrantyTier') ?? '').trim(),
     };
   }
 
@@ -716,7 +881,21 @@
     } else if (!isValidStartDate(values.nextRenewalDate)) {
       errors.nextRenewalDate = '格式需为有效日期 DD/MM/YYYY（如 09/01/2027），不确定请填 0';
     }
+    if (!['Yes', 'No'].includes(values.warrantyTier)) {
+      errors.warrantyTier = '请选择 Warranty Tier（包退款 / 不退款）';
+    }
     return errors;
+  }
+
+  function attachPendingScreenshot(values, prefix) {
+    const pending = state.pendingScreenshots[prefix];
+    if (!pending) return values;
+    return {
+      ...values,
+      paymentScreenshotData: pending.dataBase64,
+      paymentScreenshotMime: pending.mimeType,
+      paymentScreenshotFileName: pending.fileName,
+    };
   }
 
   function renderFormErrors(formEl, errorAttr, errors) {
@@ -771,6 +950,12 @@
     const delivEl = $('preview-delivered');
     delivEl.textContent = v.delivered === '是' ? '已交付' : '未交付';
     delivEl.className = `wax-stamp ${v.delivered === '是' ? 'stamp-delivered' : 'stamp-pending'}`;
+
+    const warrantyEl = $('preview-warranty');
+    if (warrantyEl) {
+      warrantyEl.textContent = warrantyTierLabel(v.warrantyTier);
+      warrantyEl.className = `wax-stamp ${v.warrantyTier === 'Yes' ? 'stamp-paid' : 'stamp-pending'}`;
+    }
 
     const statusEl = $('preview-status');
     const emailRow = $('preview-email-row');
@@ -834,6 +1019,7 @@
     $('reg-currency').value = keepCurrency || 'CNY';
     renderPlanDetailControl('reg', 'Claude', 'Pro');
     syncDeliveryExtraVisibility('reg', '否');
+    clearPendingScreenshot('reg');
     renderFormErrors(form, 'data-error-for', {});
     updatePreviewSlip();
   }
@@ -855,7 +1041,7 @@
       const data = await apiRequest('/api/records', {
         method: 'POST',
         body: JSON.stringify({
-          ...values,
+          ...attachPendingScreenshot(values, 'reg'),
           price: Number(values.price),
         }),
       });
@@ -918,6 +1104,13 @@
       r.checked = r.value === acctVal;
     });
 
+    const warrantyVal = record.warrantyTier === 'Yes' || record.warrantyTier === 'No' ? record.warrantyTier : '';
+    form.querySelectorAll('input[name="warrantyTier"]').forEach((r) => {
+      r.checked = warrantyVal ? r.value === warrantyVal : false;
+    });
+
+    state.existingEditScreenshot = record.paymentScreenshot || '';
+    clearPendingScreenshot('edit', { keepExisting: true });
     syncDeliveryExtraVisibility('edit', record.delivered);
   }
 
@@ -947,7 +1140,7 @@
       const data = await apiRequest(`/api/records/${encodeURIComponent(id)}`, {
         method: 'PUT',
         body: JSON.stringify({
-          ...values,
+          ...attachPendingScreenshot(values, 'edit'),
           price: Number(values.price),
           expectedUpdatedAt: state.editingUpdatedAt,
         }),
@@ -958,6 +1151,7 @@
       renderKpisAndBadge();
       renderRecordsTable();
       closeModal('edit-modal');
+      clearPendingScreenshot('edit');
       showToast(data.message || '修改已保存', 'success');
     } catch (err) {
       if (err.status === 409 && err.code === 'CONFLICT' && err.currentRecord) {
@@ -1017,7 +1211,7 @@
     const el = $(modalId);
     if (!el) return;
     el.classList.add('hidden');
-    const anyOpen = ['edit-modal', 'delete-modal', 'sheets-modal', 'admins-modal'].some(
+    const anyOpen = ['edit-modal', 'delete-modal', 'sheets-modal', 'admins-modal', 'screenshot-modal'].some(
       (id) => $(id) && !$(id).classList.contains('hidden')
     );
     if (!anyOpen) {
@@ -1105,6 +1299,9 @@
           r.accountStatus,
           r.startDate,
           r.nextRenewalDate,
+          r.warrantyTier,
+          warrantyTierLabel(r.warrantyTier),
+          r.paymentScreenshot,
           r.updatedBy,
         ]
           .join(' ')
@@ -1144,6 +1341,10 @@
       const va = a[field] === '是' ? 1 : 0;
       const vb = b[field] === '是' ? 1 : 0;
       return va - vb;
+    }
+    if (field === 'warrantyTier') {
+      const rank = { Yes: 2, No: 1, '': 0 };
+      return (rank[a.warrantyTier || ''] ?? 0) - (rank[b.warrantyTier || ''] ?? 0);
     }
     if (field === 'accountStatus') {
       const rank = { ON: 2, OFF: 1, '': 0 };
@@ -1280,6 +1481,12 @@
                 ${r.delivered === '是' ? '是' : '否'}
               </span>
             </td>
+            <td>
+              <span class="yn-badge ${r.warrantyTier === 'Yes' ? 'yn-yes' : r.warrantyTier === 'No' ? 'yn-no' : ''}">
+                ${escapeHtml(warrantyTierLabel(r.warrantyTier))}
+              </span>
+            </td>
+            <td>${renderScreenshotCell(r.paymentScreenshot)}</td>
             <td>${emailHtml}</td>
             <td>${statusHtml}</td>
             <td>${dateHtml}</td>
@@ -1371,6 +1578,7 @@
               <div class="mc-badges">
                 <span class="yn-badge ${r.paid === '是' ? 'yn-yes' : 'yn-no'}">支付：${r.paid === '是' ? '是' : '否'}</span>
                 <span class="yn-badge ${r.delivered === '是' ? 'yn-yes' : 'yn-no'}">交付：${r.delivered === '是' ? '是' : '否'}</span>
+                <span class="yn-badge ${r.warrantyTier === 'Yes' ? 'yn-yes' : r.warrantyTier === 'No' ? 'yn-no' : ''}">${escapeHtml(warrantyTierLabel(r.warrantyTier))}</span>
                 ${acctBadgeHtml}
               </div>
             </div>
@@ -1405,6 +1613,10 @@
               <div class="mc-meta-item">
                 <span class="mc-meta-label">最后操作人</span>
                 <span class="mc-meta-val">${operatorText}</span>
+              </div>
+              <div class="mc-meta-item mc-meta-item-full">
+                <span class="mc-meta-label">收款截图</span>
+                <span class="mc-meta-val">${renderScreenshotCell(r.paymentScreenshot)}</span>
               </div>
             </div>
 
@@ -1571,7 +1783,7 @@
 
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
-        ['edit-modal', 'delete-modal', 'sheets-modal', 'admins-modal'].forEach(closeModal);
+        ['edit-modal', 'delete-modal', 'sheets-modal', 'admins-modal', 'screenshot-modal'].forEach(closeModal);
       }
     });
 
@@ -1641,6 +1853,11 @@
 
     // Edit & Delete
     const handleRecordActionClick = (e) => {
+      const shotBtn = e.target.closest('[data-view-screenshot]');
+      if (shotBtn) {
+        openScreenshotModal(shotBtn.dataset.viewScreenshot);
+        return;
+      }
       const btn = e.target.closest('button[data-action]');
       if (!btn) return;
       const { action, id } = btn.dataset;
@@ -1649,6 +1866,21 @@
     };
     $('records-tbody').addEventListener('click', handleRecordActionClick);
     $('records-mobile-list').addEventListener('click', handleRecordActionClick);
+
+    ['reg', 'edit'].forEach((prefix) => {
+      const input = $(`${prefix}-screenshot`);
+      if (!input) return;
+      input.addEventListener('change', () => {
+        handleScreenshotFileChange(prefix, input.files && input.files[0]);
+      });
+    });
+    document.addEventListener('click', (e) => {
+      const clearBtn = e.target.closest('[data-clear-screenshot]');
+      if (!clearBtn) return;
+      clearPendingScreenshot(clearBtn.dataset.clearScreenshot, {
+        keepExisting: clearBtn.dataset.clearScreenshot === 'edit',
+      });
+    });
 
     $('edit-form').addEventListener('change', (e) => {
       if (e.target && e.target.name === 'plan') {

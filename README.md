@@ -8,24 +8,41 @@
 - **密码与密钥全部托管在 Google 私有脚本属性（Script Properties）**：
   - 管理员账号密码保存在 Google Sheet → Apps Script → **项目设置 → 脚本属性 (`ADMIN_ACCOUNTS`)**。
   - 登录签名密钥 `TOKEN_SECRET` 首次运行自动随机生成并存入私有脚本属性。
+  - 可选：`API_SECRET`（仅本地 Node.js 服务端直连 Apps Script 时需要）。
+  - 可选：`SCREENSHOT_FOLDER_ID`（收款截图保存的 Google Drive 文件夹 ID）。未配置时，Apps Script 会自动创建或复用名为 `GoodSir Payment Screenshots` 的私人文件夹，并把文件夹 ID 写回脚本属性。
   - **Fail-Closed**：未配置 `ADMIN_ACCOUNTS` 时拒绝一切登录，绝不回退默认密码。
   - **防爆破限流**：同一账号连续输错 5 次密码自动锁定 10 分钟。
 - **GitHub Actions 安全注入部署**：Apps Script `/exec` 地址保存在仓库 **Secrets (`APPS_SCRIPT_URL`)** 中，仅在构建发布 GitHub Pages 时注入，不会写入源码仓库。
 
+## GoodSirRecords 列说明
+
+| 列 | 字段 | 说明 |
+| --- | --- | --- |
+| A:S | 既有订单字段 | 由 Apps Script 读写 |
+| T:Z | Account ID / Account status / Payment Method / Next pay date / On Hold Date / Ban Date / Survival Days | 线上公式与独立自动化列，**Apps Script 绝不写入、覆盖或清空** |
+| AA | `Warranty Tier` | 存 `Yes`（前端显示「包退款」）或 `No`（前端显示「不退款」）；旧记录可为空 |
+| AB | `Payment Screenshot` | 收款截图的 Google Drive 文件链接；未上传则为空 |
+
+创建/更新记录时，Apps Script 会分别写入 `A:S` 与 `AA:AB`，不会触碰 `T:Z`。表头初始化也只更新 `A1:S1` 与 `AA1:AB1`。
+
 ## 组织仓库部署步骤
 
-1. **配置 Google Sheet Apps Script（v6）**
+1. **配置 Google Sheet Apps Script（v12）**
    - 打开你的 Google Sheet → **扩展程序 → Apps Script**，将 [google-apps-script/Code.gs](./google-apps-script/Code.gs) 粘贴覆盖并保存。
    - 点击左侧齿轮 **项目设置（Project Settings）→ 脚本属性（Script Properties）→ 添加脚本属性**：
      - 属性名：`ADMIN_ACCOUNTS`
      - 值：`账号1:强密码1,账号2:强密码2,账号3:强密码3,账号4:强密码4`（请设置 8 位以上强密码！）
+     - 可选：`SCREENSHOT_FOLDER_ID` = 你准备用来存放收款截图的 Google Drive 文件夹 ID。不填也可以，首次上传时会自动创建私人文件夹 `GoodSir Payment Screenshots`。
    - 点击右上角 **部署 → 管理部署 → 编辑 → 新版本 → 部署**。
+   - **首次启用收款截图上传时**，Google 会要求授权 Drive 权限，请使用表格所有者账号同意。截图保存在私人 Drive 文件夹中，查看时需登录有权限的 Google 账号。
 2. **在 GitHub 仓库配置 Secret 并开启 GitHub Pages**
    - 进入仓库 **Settings → Secrets and variables → Actions → New repository secret**：
      - Name: `APPS_SCRIPT_URL`
      - Secret: 你的 Apps Script `/exec` 网址
    - 进入 **Settings → Pages → Build and deployment → Source** 选择 **GitHub Actions**。
    - 推送代码到 `main` 分支（或在 Actions 页面点 Run workflow），约 1 分钟自动上线！
+
+更新 Apps Script 后必须重新部署新版本，否则线上仍会运行旧脚本，Warranty Tier 与收款截图不会写入表格。
 
 ## 本地开发与测试
 
@@ -34,3 +51,5 @@ npm start            # 启动本地 Node.js 服务（需先配置 .env）
 npm run build:pages  # 本地构建静态 PWA 到 dist/
 npm test             # 运行自动化测试
 ```
+
+本地模式下，收款截图保存在 `data/screenshots/`，并通过登录后的 `/uploads/screenshots/...` 查看。

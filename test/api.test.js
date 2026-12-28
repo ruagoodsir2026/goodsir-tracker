@@ -8,6 +8,7 @@ const { createApp } = require('../server');
 const {
   validateRecordInput,
   isValidStartDate,
+  isSafePaymentScreenshotUrl,
   PLAN_OPTIONS_MAP,
   SHEET_EXTRA_HEADERS,
 } = require('../lib/validation');
@@ -19,7 +20,16 @@ const {
   parseAppendedRowNumber,
 } = require('../lib/googleSheetsStore');
 const { AppsScriptStore } = require('../lib/appsScriptStore');
-const { decodeScreenshotPayload, LocalScreenshotStore } = require('../lib/screenshots');
+const {
+  decodeScreenshotPayload,
+  LocalScreenshotStore,
+  buyerEmailFolderName,
+  planFolderName,
+  billingMonthKey,
+  currentBillingMonth,
+  isSafeScreenshotRelativePath,
+  screenshotRelativePathFromUrl,
+} = require('../lib/screenshots');
 
 const TINY_PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
@@ -258,6 +268,121 @@ test('Apps Script source writes AA:AB and never writes GoodSirRecords columns T:
   assert.doesNotMatch(src, /!T1:Z/);
   assert.match(src, /SCREENSHOT_FOLDER_ID/);
   assert.match(src, /GoodSir Payment Screenshots/);
+  assert.match(src, /unknown-email/);
+  assert.match(src, /unspecified-plan/);
+  assert.match(src, /Asia\/Hong_Kong/);
+  assert.match(src, /getOrCreateChildFolder/);
+  assert.match(src, /parent\.getFoldersByName\(name\)/);
+  assert.match(src, /DriveApp\.Access\.PRIVATE, DriveApp\.Permission\.NONE/);
+  assert.doesNotMatch(src, /setTrashed/);
+  assert.doesNotMatch(src, /\.removeFile\(/);
+});
+
+test('Screenshot folder names, billing month, and nested paths are sanitized', () => {
+  assert.equal(buyerEmailFolderName('Buyer.Plus+tag@Example.COM'), 'buyer.plus+tag@example.com');
+  assert.equal(buyerEmailFolderName(''), 'unknown-email');
+  assert.equal(buyerEmailFolderName('   '), 'unknown-email');
+  assert.equal(buyerEmailFolderName('../../etc/passwd'), 'etc-passwd');
+  assert.equal(planFolderName('Claude', 'Max'), 'Claude - Max');
+  assert.equal(planFolderName('Claude', 'Pro'), 'Claude - Pro');
+  assert.equal(planFolderName('ChatGPT', 'Plus'), 'ChatGPT - Plus');
+  assert.equal(planFolderName('Gemini', 'Ultra 5X'), 'Gemini - Ultra 5X');
+  assert.equal(planFolderName('TBD', ''), 'TBD');
+  assert.equal(planFolderName('', ''), 'unspecified-plan');
+  const sanitizedPlan = planFolderName('../Claude', 'Max/../../x');
+  assert.equal(sanitizedPlan.includes('..'), false);
+  assert.equal(sanitizedPlan.includes('/'), false);
+  assert.equal(sanitizedPlan.includes('\\'), false);
+  assert.equal(billingMonthKey('09/12/2026'), '2026-12');
+  assert.equal(billingMonthKey('0'), currentBillingMonth());
+  assert.equal(billingMonthKey(''), currentBillingMonth());
+
+  assert.equal(isSafeScreenshotRelativePath('shot@example.com/Claude - Pro/2026-12_GS-1_1_abcd.png'), true);
+  assert.equal(isSafeScreenshotRelativePath('../secret.png'), false);
+  assert.equal(isSafeScreenshotRelativePath('shot@example.com/../../etc/passwd'), false);
+  assert.equal(isSafeScreenshotRelativePath('shot@example.com/Claude - Pro/../../x.png'), false);
+  assert.equal(
+    isSafePaymentScreenshotUrl(
+      '/uploads/screenshots/shot%40example.com/Claude%20-%20Pro/2026-12_GS-1_1_abcd.png'
+    ),
+    true
+  );
+  assert.equal(isSafePaymentScreenshotUrl('/uploads/screenshots/../secret.png'), false);
+  assert.equal(isSafePaymentScreenshotUrl('/uploads/screenshots/shot@example.com/../../x.png'), false);
+  assert.equal(
+    screenshotRelativePathFromUrl(
+      '/uploads/screenshots/shot%40example.com/Claude%20-%20Pro/2026-12_GS-1_1_abcd.png'
+    ),
+    'shot@example.com/Claude - Pro/2026-12_GS-1_1_abcd.png'
+  );
+});
+
+test('Local screenshot store writes nested buyer/plan/month files and blocks path traversal', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'goodsir-shots-'));
+  try {
+    const store = new LocalScreenshotStore(dir);
+    const url = store.save(
+      {
+        paymentScreenshotData: TINY_PNG_BASE64,
+        paymentScreenshotMime: 'image/png',
+        email: 'Nested.Buyer@Example.COM',
+        plan: 'Claude',
+        planDetail: 'Max',
+        startDate: '09/12/2026',
+      },
+      { recordId: 'GS-NEST-1' }
+    );
+    assert.match(
+      url,
+      /^\/uploads\/screenshots\/nested\.buyer%40example\.com\/Claude%20-%20Max\/2026-12_GS-NEST-1_\d+_[a-f0-9]+\.png$/
+    );
+
+    const relativePath = screenshotRelativePathFromUrl(url);
+    const savedPath = store.resolveFile(relativePath);
+    assert.ok(savedPath);
+    assert.equal(
+      path.relative(dir, savedPath),
+      path.join('nested.buyer@example.com', 'Claude - Max', path.basename(savedPath))
+    );
+    assert.match(path.basename(savedPath), /^2026-12_GS-NEST-1_\d+_[a-f0-9]+\.png$/);
+
+    const traversalUrl = store.save(
+      {
+        paymentScreenshotData: TINY_PNG_BASE64,
+        paymentScreenshotMime: 'image/png',
+        email: '../../outside@example.com',
+        plan: '../Claude',
+        planDetail: 'Max/../../x',
+        startDate: '0',
+      },
+      { recordId: 'GS-TRAV-1' }
+    );
+    const traversalPath = store.resolveFile(screenshotRelativePathFromUrl(traversalUrl));
+    assert.ok(traversalPath);
+    assert.ok(traversalPath.startsWith(path.resolve(dir) + path.sep));
+    assert.equal(store.resolveFile('../outside.png'), null);
+    assert.equal(store.resolveFile('nested.buyer@example.com/../../etc/passwd'), null);
+
+    const firstFiles = fs.readdirSync(path.join(dir, 'nested.buyer@example.com', 'Claude - Max'));
+    const secondUrl = store.save(
+      {
+        paymentScreenshotData: TINY_PNG_BASE64,
+        paymentScreenshotMime: 'image/png',
+        email: 'Nested.Buyer@Example.COM',
+        plan: 'Claude',
+        planDetail: 'Max',
+        startDate: '09/01/2027',
+      },
+      { recordId: 'GS-NEST-1' }
+    );
+    const laterFiles = fs.readdirSync(path.join(dir, 'nested.buyer@example.com', 'Claude - Max'));
+    assert.equal(laterFiles.length, firstFiles.length + 1);
+    assert.ok(store.resolveFile(screenshotRelativePathFromUrl(url)));
+    assert.ok(store.resolveFile(screenshotRelativePathFromUrl(secondUrl)));
+    assert.match(path.basename(screenshotRelativePathFromUrl(secondUrl)), /^2027-01_/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('GoogleSheetsStore write queue serializes concurrent mutations in strict order', async () => {
@@ -495,8 +620,8 @@ test('Warranty Tier and payment screenshot upload persist, and edits without a n
         currency: 'CNY',
         paid: '是',
         delivered: '否',
-        startDate: '0',
-        nextRenewalDate: '0',
+        startDate: '09/12/2026',
+        nextRenewalDate: '09/01/2027',
         warrantyTier: 'Yes',
         paymentScreenshotData: TINY_PNG_BASE64,
         paymentScreenshotMime: 'image/png',
@@ -506,8 +631,14 @@ test('Warranty Tier and payment screenshot upload persist, and edits without a n
     assert.equal(createRes.status, 201);
     const created = (await createRes.json()).record;
     assert.equal(created.warrantyTier, 'Yes');
-    assert.match(created.paymentScreenshot, /^\/uploads\/screenshots\/[A-Za-z0-9._-]+\.png$/);
+    assert.match(
+      created.paymentScreenshot,
+      /^\/uploads\/screenshots\/shot%40example\.com\/Claude%20-%20Pro\/2026-12_[A-Za-z0-9_-]+_\d+_[a-f0-9]+\.png$/
+    );
     assert.equal(created.paymentScreenshotData, undefined);
+    const createdRelative = screenshotRelativePathFromUrl(created.paymentScreenshot);
+    assert.ok(createdRelative.startsWith('shot@example.com/Claude - Pro/2026-12_'));
+    assert.ok(fs.existsSync(path.join(screenshotDir, createdRelative)));
 
     const imgRes = await fetch(`${baseUrl}${created.paymentScreenshot}`, {
       headers: { Cookie: cookie },
@@ -531,8 +662,8 @@ test('Warranty Tier and payment screenshot upload persist, and edits without a n
         currency: 'CNY',
         paid: '是',
         delivered: '否',
-        startDate: '0',
-        nextRenewalDate: '0',
+        startDate: '09/12/2026',
+        nextRenewalDate: '09/01/2027',
         warrantyTier: 'No',
         expectedUpdatedAt: created.updatedAt,
       }),
@@ -542,8 +673,46 @@ test('Warranty Tier and payment screenshot upload persist, and edits without a n
     assert.equal(updated.warrantyTier, 'No');
     assert.equal(updated.paymentScreenshot, created.paymentScreenshot);
 
+    await new Promise((r) => setTimeout(r, 15));
+    const replaceRes = await fetch(`${baseUrl}/api/records/${encodeURIComponent(created.id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        name: '截图客户',
+        email: 'shot@example.com',
+        plan: 'Claude',
+        planDetail: 'Max',
+        price: 199,
+        currency: 'CNY',
+        paid: '是',
+        delivered: '否',
+        startDate: '09/01/2027',
+        nextRenewalDate: '09/02/2027',
+        warrantyTier: 'No',
+        paymentScreenshotData: TINY_PNG_BASE64,
+        paymentScreenshotMime: 'image/png',
+        expectedUpdatedAt: updated.updatedAt,
+      }),
+    });
+    assert.equal(replaceRes.status, 200);
+    const replaced = (await replaceRes.json()).record;
+    assert.match(
+      replaced.paymentScreenshot,
+      /^\/uploads\/screenshots\/shot%40example\.com\/Claude%20-%20Max\/2027-01_[A-Za-z0-9_-]+_\d+_[a-f0-9]+\.png$/
+    );
+    assert.notEqual(replaced.paymentScreenshot, created.paymentScreenshot);
+    assert.ok(fs.existsSync(path.join(screenshotDir, createdRelative)));
+    assert.ok(fs.existsSync(path.join(screenshotDir, screenshotRelativePathFromUrl(replaced.paymentScreenshot))));
+
+    const traversalRes = await fetch(
+      `${baseUrl}/uploads/screenshots/${encodeURIComponent('../records.json')}`,
+      { headers: { Cookie: cookie } }
+    );
+    assert.equal(traversalRes.status, 404);
+
     const store = new LocalScreenshotStore(screenshotDir);
-    assert.ok(store.resolveFile(created.paymentScreenshot.split('/').pop()));
+    assert.ok(store.resolveFile(createdRelative));
+    assert.equal(store.resolveFile('../records.json'), null);
   } finally {
     await new Promise((resolve) => server.close(resolve));
     fs.rmSync(dir, { recursive: true, force: true });

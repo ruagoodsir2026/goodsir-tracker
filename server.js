@@ -8,6 +8,7 @@ const { AuthManager, hashPassword, validateNewAdminInput } = require('./lib/auth
 const { createStore } = require('./lib/storeFactory');
 const { validateRecordInput } = require('./lib/validation');
 const { LocalScreenshotStore, applyLocalScreenshotUpload } = require('./lib/screenshots');
+const { generateRecordId } = require('./lib/localStore');
 
 loadEnv();
 
@@ -305,7 +306,12 @@ function createApp(options = {}) {
           }
           let payload = validated.data;
           if (!usesAppsScriptUploads) {
-            payload = applyLocalScreenshotUpload(payload, screenshotStore);
+            const recordId = generateRecordId();
+            payload = applyLocalScreenshotUpload(
+              { ...payload, id: recordId },
+              screenshotStore,
+              { recordId }
+            );
           }
           const created = await store.create(payload, { actor: session.username });
           return sendJson(res, 201, {
@@ -378,15 +384,14 @@ function createApp(options = {}) {
         return sendJson(res, 404, { ok: false, message: '未知接口路径' });
       }
 
-      const screenshotMatch = /^\/uploads\/screenshots\/([^/]+)$/.exec(pathname);
+      const screenshotMatch = /^\/uploads\/screenshots\/(.+)$/.exec(pathname);
       if (screenshotMatch && (method === 'GET' || method === 'HEAD')) {
         const dynamicAdmins = await safeListDynamicAdmins();
         const session = auth.getSessionFromRequest(req, dynamicAdmins);
         if (!session) {
           return sendJson(res, 401, { ok: false, message: '请先登录管理员账号。' });
         }
-        const fileName = decodeURIComponent(screenshotMatch[1]);
-        const filePath = screenshotStore.resolveFile(fileName);
+        const filePath = screenshotStore.resolveFile(screenshotMatch[1]);
         if (!filePath) {
           res.writeHead(404);
           res.end('Not Found');

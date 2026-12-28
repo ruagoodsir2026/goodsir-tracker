@@ -6,7 +6,8 @@
  *   - ADMIN_ACCOUNTS（必填）：格式 `账号1:强密码1,账号2:强密码2,账号3:强密码3,账号4:强密码4`
  *   - TOKEN_SECRET（自动生成）：首次运行时自动生成随机 64 位密钥并写入脚本属性，无需手动填写
  *   - API_SECRET（可选）：仅本地 Node.js 服务端直连时需要
- *   - SCREENSHOT_FOLDER_ID（可选）：收款截图保存的 Google Drive 文件夹 ID；未配置时自动创建/复用「GoodSir Payment Screenshots」
+ *   - SCREENSHOT_FOLDER_ID（可选）：收款截图保存的 Google Drive 根文件夹 ID；未配置时自动创建/复用「GoodSir Payment Screenshots」
+ *     截图按「买家邮箱 / 购买方案 - 具体计划 / YYYY-MM_订单ID_时间戳_随机后缀」分层保存，更新订单时保留历史月份文件
  *
  * 安全特性：
  * 1. Fail-Closed：未配置 ADMIN_ACCOUNTS 时拒绝任何登录，绝不回退默认弱密码
@@ -812,7 +813,34 @@ function isSafePaymentScreenshotUrl(value) {
   if (!url) return true;
   if (url.length > 500) return false;
   if (url.indexOf('/uploads/screenshots/') === 0) {
-    return /^\/uploads\/screenshots\/[A-Za-z0-9._-]{1,120}$/.test(url);
+    const relativePath = url.slice('/uploads/screenshots/'.length);
+    if (!relativePath || relativePath.indexOf('..') !== -1 || relativePath.indexOf('\\') !== -1) {
+      return false;
+    }
+    var decoded = relativePath;
+    try {
+      decoded = decodeURIComponent(relativePath);
+    } catch (err) {
+      return false;
+    }
+    if (!decoded || decoded.indexOf('..') !== -1 || decoded.indexOf('\\') !== -1 || decoded.charAt(0) === '/') {
+      return false;
+    }
+    const segments = decoded.split('/');
+    if (segments.length === 1) {
+      return /^[A-Za-z0-9._-]{1,120}$/.test(segments[0]);
+    }
+    if (segments.length !== 3) return false;
+    const folderOk = function (segment) {
+      return (
+        Boolean(segment) &&
+        segment !== '.' &&
+        segment !== '..' &&
+        segment.length <= 120 &&
+        /^[\w\u00C0-\uFFFF @._+\-]+$/.test(segment)
+      );
+    };
+    return folderOk(segments[0]) && folderOk(segments[1]) && /^[A-Za-z0-9._-]{1,120}$/.test(segments[2]);
   }
   return /^https:\/\/(drive\.google\.com|docs\.google\.com)\//i.test(url);
 }
@@ -1142,6 +1170,56 @@ function getScreenshotFolder() {
   return folder;
 }
 
+function sanitizeFolderName(raw, fallback) {
+  var name = String(raw || '').replace(/^\s+|\s+$/g, '');
+  name = name.replace(/[\/\\:*?"<>|\u0000-\u001f]/g, '-');
+  name = name.replace(/\.\.+/g, '.');
+  name = name.replace(/\s+/g, ' ');
+  name = name.replace(/^[.\-\s]+|[.\-\s]+$/g, '');
+  if (name.length > 80) {
+    name = name.substring(0, 80).replace(/[.\-\s]+$/g, '');
+  }
+  if (!name || name === '.' || name === '..') return fallback;
+  return name;
+}
+
+function buyerEmailFolderName(email) {
+  const lower = String(email || '')
+    .replace(/^\s+|\s+$/g, '')
+    .toLowerCase();
+  if (!lower) return 'unknown-email';
+  return sanitizeFolderName(lower, 'unknown-email');
+}
+
+function planFolderName(plan, planDetail) {
+  const planName = String(plan || '').replace(/^\s+|\s+$/g, '');
+  const detailName = String(planDetail || '').replace(/^\s+|\s+$/g, '');
+  if (!planName && !detailName) return 'unspecified-plan';
+  const combined = planName && detailName ? planName + ' - ' + detailName : planName || detailName;
+  return sanitizeFolderName(combined, 'unspecified-plan');
+}
+
+function billingMonthKey(startDate) {
+  const raw = String(startDate || '').replace(/^\s+|\s+$/g, '');
+  const match = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(raw);
+  if (match && isValidStartDate(raw) && raw !== '0') {
+    return match[3] + '-' + match[2];
+  }
+  return Utilities.formatDate(new Date(), 'Asia/Hong_Kong', 'yyyy-MM');
+}
+
+function getOrCreateChildFolder(parent, name) {
+  const existing = parent.getFoldersByName(name);
+  if (existing.hasNext()) return existing.next();
+  return parent.createFolder(name);
+}
+
+function getScreenshotTargetFolder(data) {
+  const root = getScreenshotFolder();
+  const emailFolder = getOrCreateChildFolder(root, buyerEmailFolderName(data && data.email));
+  return getOrCreateChildFolder(emailFolder, planFolderName(data && data.plan, data && data.planDetail));
+}
+
 function detectScreenshotMime(bytes) {
   if (!bytes || bytes.length < 12) return '';
   const b0 = bytes[0] & 0xff;
@@ -1188,13 +1266,15 @@ function savePaymentScreenshotFile(data, recordId) {
     return { ok: false, message: '收款截图仅支持 PNG / JPG / WebP 图片' };
   }
 
-  const folder = getScreenshotFolder();
+  const folder = getScreenshotTargetFolder(data);
   const safeId = String(recordId || 'shot').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) || 'shot';
   const fileName =
+    billingMonthKey(data && data.startDate) +
+    '_' +
     safeId +
-    '-' +
+    '_' +
     Date.now() +
-    '-' +
+    '_' +
     Utilities.getUuid().replace(/-/g, '').slice(0, 8) +
     '.' +
     screenshotExtension(detected);

@@ -7,10 +7,13 @@ const { loadEnv } = require('./lib/env');
 const { AuthManager, hashPassword, validateNewAdminInput } = require('./lib/auth');
 const { createStore } = require('./lib/storeFactory');
 const { validateRecordInput } = require('./lib/validation');
+const { LocalScreenshotStore, applyLocalScreenshotUpload } = require('./lib/screenshots');
 
 loadEnv();
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
+const SCREENSHOT_DIR = path.join(__dirname, 'data', 'screenshots');
+const JSON_BODY_LIMIT = 4 * 1024 * 1024;
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -36,7 +39,7 @@ function sendJson(res, statusCode, data, extraHeaders = {}) {
   res.end(body);
 }
 
-function readJsonBody(req, maxBytes = 1024 * 1024) {
+function readJsonBody(req, maxBytes = JSON_BODY_LIMIT) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;
@@ -117,6 +120,10 @@ function createApp(options = {}) {
   });
 
   const store = options.store || createStore(options.storeOptions || {});
+  const screenshotStore =
+    options.screenshotStore ||
+    new LocalScreenshotStore(options.screenshotDir || SCREENSHOT_DIR);
+  const usesAppsScriptUploads = store.subMode === 'apps-script';
 
   async function safeListDynamicAdmins() {
     if (typeof store.listAdmins !== 'function') return [];
@@ -296,7 +303,11 @@ function createApp(options = {}) {
               errors: validated.errors,
             });
           }
-          const created = await store.create(validated.data, { actor: session.username });
+          let payload = validated.data;
+          if (!usesAppsScriptUploads) {
+            payload = applyLocalScreenshotUpload(payload, screenshotStore);
+          }
+          const created = await store.create(payload, { actor: session.username });
           return sendJson(res, 201, {
             ok: true,
             record: created,
@@ -322,7 +333,16 @@ function createApp(options = {}) {
               typeof body.expectedUpdatedAt === 'string' && body.expectedUpdatedAt.trim()
                 ? body.expectedUpdatedAt.trim()
                 : null;
-            const updated = await store.update(id, validated.data, {
+            let payload = validated.data;
+            if (!usesAppsScriptUploads) {
+              const existingList = await store.list();
+              const existing = existingList.find((r) => r.id === id);
+              payload = applyLocalScreenshotUpload(payload, screenshotStore, {
+                existingUrl: existing ? existing.paymentScreenshot || '' : '',
+                recordId: id,
+              });
+            }
+            const updated = await store.update(id, payload, {
               expectedUpdatedAt,
               actor: session.username,
             });
@@ -356,6 +376,33 @@ function createApp(options = {}) {
         }
 
         return sendJson(res, 404, { ok: false, message: '未知接口路径' });
+      }
+
+      const screenshotMatch = /^\/uploads\/screenshots\/([^/]+)$/.exec(pathname);
+      if (screenshotMatch && (method === 'GET' || method === 'HEAD')) {
+        const dynamicAdmins = await safeListDynamicAdmins();
+        const session = auth.getSessionFromRequest(req, dynamicAdmins);
+        if (!session) {
+          return sendJson(res, 401, { ok: false, message: '请先登录管理员账号。' });
+        }
+        const fileName = decodeURIComponent(screenshotMatch[1]);
+        const filePath = screenshotStore.resolveFile(fileName);
+        if (!filePath) {
+          res.writeHead(404);
+          res.end('Not Found');
+          return;
+        }
+        const ext = path.extname(filePath).toLowerCase();
+        const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+        const data = fs.readFileSync(filePath);
+        res.writeHead(200, {
+          'Content-Type': contentType,
+          'Cache-Control': 'private, max-age=3600',
+          'X-Content-Type-Options': 'nosniff',
+          'X-Frame-Options': 'DENY',
+        });
+        res.end(method === 'HEAD' ? undefined : data);
+        return;
       }
 
       // --- Static Assets ---

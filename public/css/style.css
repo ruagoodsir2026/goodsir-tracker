@@ -2565,3 +2565,73 @@ code {
     width: 100%;
   }
 }
+
+/* Payment screenshot uploader */
+.screenshot-uploader {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.screenshot-file-input {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1.5px dashed var(--border-soft);
+  border-radius: var(--radius-sm);
+  background: var(--bg-paper);
+  color: var(--ink-soft);
+}
+
+.screenshot-preview-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-md);
+  background: #fff;
+}
+
+.screenshot-preview-box img,
+.screenshot-modal-image {
+  display: block;
+  width: 100%;
+  max-height: 280px;
+  object-fit: contain;
+  border-radius: 8px;
+  background: var(--bg-paper-deep);
+}
+
+.screenshot-preview-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.screenshot-hint,
+.screenshot-link {
+  font-size: 0.78rem;
+  color: var(--ink-muted);
+}
+
+.screenshot-link,
+.screenshot-thumb-btn {
+  color: var(--green);
+  font-weight: 700;
+}
+
+.screenshot-thumb-btn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+  text-decoration: underline;
+  font-size: 0.82rem;
+}
+
+.screenshot-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}

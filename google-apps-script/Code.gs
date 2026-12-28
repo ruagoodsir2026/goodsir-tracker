@@ -211,6 +211,14 @@ function doPost(e) {
               message: prepared.message,
             });
           }
+          if (isPaidScreenshotMissing(prepared.record.paid, prepared.record.paymentScreenshot, '')) {
+            return jsonResponse({
+              ok: false,
+              status: 400,
+              message: '已支付订单必须上传收款截图',
+              errors: { paymentScreenshot: '已支付订单必须上传收款截图' },
+            });
+          }
           const created = createRecordRow(prepared.record);
           return jsonResponse({ ok: true, record: created });
         }
@@ -232,6 +240,14 @@ function doPost(e) {
             status: 400,
             message: screenshot.message,
             errors: { paymentScreenshot: screenshot.message },
+          });
+        }
+        if (isPaidScreenshotMissing(validated.data.paid, screenshot.url, '')) {
+          return jsonResponse({
+            ok: false,
+            status: 400,
+            message: '已支付订单必须上传收款截图',
+            errors: { paymentScreenshot: '已支付订单必须上传收款截图' },
           });
         }
         const record = {
@@ -267,7 +283,11 @@ function doPost(e) {
 
       if (action === 'updateRecord') {
         const payload = req.data || req;
-        const validated = validateRecordInput(payload);
+        const existingRecord = findRecordById(req.id);
+        const validated = validateRecordInput(
+          payload,
+          existingRecord ? existingRecord.paymentScreenshot || '' : ''
+        );
         if (!validated.ok) {
           return jsonResponse({
             ok: false,
@@ -630,8 +650,16 @@ function isValidStartDate(value) {
   return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day;
 }
 
-function validateRecordInput(payload) {
+function isPaidScreenshotMissing(paid, screenshotUrl, screenshotData) {
+  if (String(paid || '').trim() !== '是') return false;
+  if (String(screenshotData || '').trim()) return false;
+  if (String(screenshotUrl || '').trim()) return false;
+  return true;
+}
+
+function validateRecordInput(payload, existingPaymentScreenshot) {
   const errors = {};
+  const existingScreenshot = String(existingPaymentScreenshot || '').trim();
   const name = String(payload && payload.name !== undefined ? payload.name : '').trim();
   if (!name) errors.name = '请填写 Name/称号';
 
@@ -766,6 +794,13 @@ function validateRecordInput(payload) {
     ) {
       errors.paymentScreenshot = '收款截图仅支持 PNG / JPG / WebP 图片';
     }
+  }
+
+  if (
+    isPaidScreenshotMissing(paid, paymentScreenshot || existingScreenshot, paymentScreenshotData) &&
+    !errors.paymentScreenshot
+  ) {
+    errors.paymentScreenshot = '已支付订单必须上传收款截图';
   }
 
   const keys = Object.keys(errors);
@@ -1059,6 +1094,16 @@ function listRecords() {
   return list;
 }
 
+function findRecordById(id) {
+  const target = String(id || '').trim();
+  if (!target) return null;
+  const records = listRecords();
+  for (let i = 0; i < records.length; i++) {
+    if (String(records[i].id || '').trim() === target) return records[i];
+  }
+  return null;
+}
+
 function createRecordRow(record) {
   const sheet = ensureRecordsSheet();
   const nextRow = Math.max(sheet.getLastRow() + 1, 2);
@@ -1110,6 +1155,14 @@ function updateRecord(id, data, expectedUpdatedAt, actor) {
       status: 400,
       message: screenshot.message,
       errors: { paymentScreenshot: screenshot.message },
+    };
+  }
+  if (isPaidScreenshotMissing(data.paid, screenshot.url, '')) {
+    return {
+      ok: false,
+      status: 400,
+      message: '已支付订单必须上传收款截图',
+      errors: { paymentScreenshot: '已支付订单必须上传收款截图' },
     };
   }
 

@@ -718,6 +718,12 @@ code {
   font-weight: 600;
 }
 
+#reg-screenshot-badge,
+#edit-screenshot-badge {
+  margin-left: 2px;
+  vertical-align: middle;
+}
+
 .label-with-action {
   display: flex;
   align-items: center;

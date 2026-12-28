@@ -301,6 +301,7 @@
       if (previous && previous.previewUrl) URL.revokeObjectURL(previous.previewUrl);
       state.pendingScreenshots[prefix] = compressed;
       renderScreenshotPreview(prefix, compressed.previewUrl, '');
+      clearScreenshotFieldError(prefix);
       if (prefix === 'reg') updatePreviewSlip();
     } catch (err) {
       clearPendingScreenshot(prefix, { keepExisting: prefix === 'edit' });
@@ -783,6 +784,22 @@
     `;
   }
 
+  function syncPaymentScreenshotRequirement(prefix, paidValue) {
+    const badge = $(`${prefix}-screenshot-badge`);
+    if (!badge) return;
+    const required = paidValue === '是';
+    badge.textContent = required ? '必填' : '选填';
+    badge.className = required ? 'req-badge' : 'opt-badge';
+  }
+
+  function clearScreenshotFieldError(prefix) {
+    const form = prefix === 'reg' ? $('register-form') : $('edit-form');
+    if (!form) return;
+    const errorAttr = prefix === 'reg' ? 'data-error-for' : 'data-edit-error-for';
+    const span = form.querySelector(`[${errorAttr}="paymentScreenshot"]`);
+    if (span) span.textContent = '';
+  }
+
   function syncDeliveryExtraVisibility(prefix, deliveredValue) {
     const extraBox = $(`${prefix}-delivery-extra`);
     if (!extraBox) return;
@@ -824,7 +841,7 @@
     };
   }
 
-  function validateClientPayload(values) {
+  function validateClientPayload(values, screenshotContext = {}) {
     const errors = {};
     if (!values.name) errors.name = '请填写 Name/称号';
     if (!values.email) {
@@ -884,6 +901,11 @@
     if (!['Yes', 'No'].includes(values.warrantyTier)) {
       errors.warrantyTier = '请选择 Warranty Tier（包退款 / 不退款）';
     }
+    const pendingScreenshot = screenshotContext.pending;
+    const existingScreenshot = String(screenshotContext.existingUrl || '').trim();
+    if (values.paid === '是' && !pendingScreenshot && !existingScreenshot) {
+      errors.paymentScreenshot = '已支付订单必须上传收款截图';
+    }
     return errors;
   }
 
@@ -916,6 +938,9 @@
     });
     if (firstInvalidInput) {
       firstInvalidInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    } else if (errors.paymentScreenshot) {
+      const shot = formEl.querySelector('.screenshot-uploader');
+      if (shot) shot.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
   }
 
@@ -1019,6 +1044,7 @@
     $('reg-currency').value = keepCurrency || 'CNY';
     renderPlanDetailControl('reg', 'Claude', 'Pro');
     syncDeliveryExtraVisibility('reg', '否');
+    syncPaymentScreenshotRequirement('reg', '否');
     clearPendingScreenshot('reg');
     renderFormErrors(form, 'data-error-for', {});
     updatePreviewSlip();
@@ -1028,7 +1054,10 @@
     e.preventDefault();
     const form = $('register-form');
     const values = readFormValues(form);
-    const clientErrors = validateClientPayload(values);
+    const clientErrors = validateClientPayload(values, {
+      pending: state.pendingScreenshots.reg,
+      existingUrl: '',
+    });
     renderFormErrors(form, 'data-error-for', clientErrors);
     if (Object.keys(clientErrors).length > 0) {
       showToast(Object.values(clientErrors)[0], 'error');
@@ -1112,6 +1141,7 @@
     state.existingEditScreenshot = record.paymentScreenshot || '';
     clearPendingScreenshot('edit', { keepExisting: true });
     syncDeliveryExtraVisibility('edit', record.delivered);
+    syncPaymentScreenshotRequirement('edit', record.paid);
   }
 
   function openEditModal(recordId) {
@@ -1127,7 +1157,10 @@
     const form = $('edit-form');
     const id = $('edit-id').value;
     const values = readFormValues(form);
-    const clientErrors = validateClientPayload(values);
+    const clientErrors = validateClientPayload(values, {
+      pending: state.pendingScreenshots.edit,
+      existingUrl: state.existingEditScreenshot,
+    });
     renderFormErrors(form, 'data-edit-error-for', clientErrors);
     if (Object.keys(clientErrors).length > 0) {
       showToast(Object.values(clientErrors)[0], 'error');
@@ -1705,6 +1738,7 @@
     const regForm = $('register-form');
     renderPlanDetailControl('reg', 'Claude', 'Pro');
     syncDeliveryExtraVisibility('reg', '否');
+    syncPaymentScreenshotRequirement('reg', '否');
     regForm.addEventListener('submit', handleRegisterSubmit);
     regForm.addEventListener('input', updatePreviewSlip);
     regForm.addEventListener('change', (e) => {
@@ -1713,6 +1747,10 @@
       }
       if (e.target && e.target.name === 'delivered') {
         syncDeliveryExtraVisibility('reg', e.target.value);
+      }
+      if (e.target && e.target.name === 'paid') {
+        syncPaymentScreenshotRequirement('reg', e.target.value);
+        if (e.target.value !== '是') clearScreenshotFieldError('reg');
       }
       updatePreviewSlip();
     });
@@ -1888,6 +1926,10 @@
       }
       if (e.target && e.target.name === 'delivered') {
         syncDeliveryExtraVisibility('edit', e.target.value);
+      }
+      if (e.target && e.target.name === 'paid') {
+        syncPaymentScreenshotRequirement('edit', e.target.value);
+        if (e.target.value !== '是') clearScreenshotFieldError('edit');
       }
     });
     $('edit-form').addEventListener('submit', handleEditSubmit);

@@ -327,7 +327,11 @@ function createApp(options = {}) {
 
           if (method === 'PUT') {
             const body = await readJsonBody(req);
-            const validated = validateRecordInput(body);
+            const existingList = await store.list();
+            const existing = existingList.find((r) => r.id === id);
+            const validated = validateRecordInput(body, {
+              existingPaymentScreenshot: existing ? existing.paymentScreenshot || '' : '',
+            });
             if (!validated.ok) {
               return sendJson(res, 400, {
                 ok: false,
@@ -341,8 +345,6 @@ function createApp(options = {}) {
                 : null;
             let payload = validated.data;
             if (!usesAppsScriptUploads) {
-              const existingList = await store.list();
-              const existing = existingList.find((r) => r.id === id);
               payload = applyLocalScreenshotUpload(payload, screenshotStore, {
                 existingUrl: existing ? existing.paymentScreenshot || '' : '',
                 recordId: id,

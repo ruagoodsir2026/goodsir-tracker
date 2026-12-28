@@ -158,6 +158,8 @@ test('Validation enforces cascading plans, conditional deliveryEmail/accountStat
         accountStatus: 'ON',
         startDate: '09/12/2026',
         nextRenewalDate: '09/01/2027',
+        paymentScreenshotData: TINY_PNG_BASE64,
+        paymentScreenshotMime: 'image/png',
       });
       assert.equal(res.ok, true, `${plan} / ${detail} should pass`);
     }
@@ -257,6 +259,75 @@ test('Warranty Tier accepts Yes/No and payment screenshot upload payloads', () =
   assert.equal(decoded.mimeType, 'image/png');
 });
 
+test('Paid orders require a payment screenshot unless an existing URL is kept', () => {
+  const paidWithoutShot = validateRecordInput({
+    name: '已支付客户',
+    email: 'paid@example.com',
+    plan: 'Claude',
+    planDetail: 'Pro',
+    price: 10,
+    currency: 'CNY',
+    paid: '是',
+    delivered: '否',
+    startDate: '0',
+    nextRenewalDate: '0',
+    warrantyTier: 'No',
+  });
+  assert.equal(paidWithoutShot.ok, false);
+  assert.equal(paidWithoutShot.errors.paymentScreenshot, '已支付订单必须上传收款截图');
+
+  const paidWithUpload = validateRecordInput({
+    name: '已支付客户',
+    email: 'paid@example.com',
+    plan: 'Claude',
+    planDetail: 'Pro',
+    price: 10,
+    currency: 'CNY',
+    paid: '是',
+    delivered: '否',
+    startDate: '0',
+    nextRenewalDate: '0',
+    warrantyTier: 'No',
+    paymentScreenshotData: TINY_PNG_BASE64,
+    paymentScreenshotMime: 'image/png',
+  });
+  assert.equal(paidWithUpload.ok, true);
+
+  const paidEditKeepsExisting = validateRecordInput(
+    {
+      name: '已支付客户',
+      email: 'paid@example.com',
+      plan: 'Claude',
+      planDetail: 'Pro',
+      price: 10,
+      currency: 'CNY',
+      paid: '是',
+      delivered: '否',
+      startDate: '0',
+      nextRenewalDate: '0',
+      warrantyTier: 'No',
+    },
+    { existingPaymentScreenshot: '/uploads/screenshots/paid@example.com/Claude - Pro/2026-12_GS-1.png' }
+  );
+  assert.equal(paidEditKeepsExisting.ok, true);
+
+  const unpaidWithoutShot = validateRecordInput({
+    name: '未支付客户',
+    email: 'unpaid@example.com',
+    plan: 'TBD',
+    planDetail: '',
+    price: 0,
+    currency: 'CNY',
+    paid: '否',
+    delivered: '否',
+    startDate: '0',
+    nextRenewalDate: '0',
+    warrantyTier: 'No',
+  });
+  assert.equal(unpaidWithoutShot.ok, true);
+  assert.equal(unpaidWithoutShot.data.paymentScreenshot, '');
+});
+
 test('Apps Script source writes AA:AB and never writes GoodSirRecords columns T:Z', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'google-apps-script', 'Code.gs'), 'utf8');
   assert.match(src, /EXTRA_COLUMN_START = 27/);
@@ -268,6 +339,8 @@ test('Apps Script source writes AA:AB and never writes GoodSirRecords columns T:
   assert.doesNotMatch(src, /!T1:Z/);
   assert.match(src, /SCREENSHOT_FOLDER_ID/);
   assert.match(src, /GoodSir Payment Screenshots/);
+  assert.match(src, /已支付订单必须上传收款截图/);
+  assert.match(src, /existingPaymentScreenshot/);
   assert.match(src, /unknown-email/);
   assert.match(src, /unspecified-plan/);
   assert.match(src, /Asia\/Hong_Kong/);
@@ -461,6 +534,8 @@ test('End-to-end 4-admin auth, CRUD with deliveryEmail/accountStatus/nextRenewal
         accountStatus: 'ON',
         startDate: '09/12/2026',
         nextRenewalDate: '12/12/2026',
+        paymentScreenshotData: TINY_PNG_BASE64,
+        paymentScreenshotMime: 'image/png',
       }),
     });
     assert.equal(createRes.status, 201);
@@ -713,6 +788,123 @@ test('Warranty Tier and payment screenshot upload persist, and edits without a n
     const store = new LocalScreenshotStore(screenshotDir);
     assert.ok(store.resolveFile(createdRelative));
     assert.equal(store.resolveFile('../records.json'), null);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Paid orders require a payment screenshot on create and edit', async () => {
+  const { dir, file } = createTempDbPath();
+  const screenshotDir = path.join(dir, 'screenshots');
+  const { server } = createApp({
+    adminAccounts: 'sir1:pass111,sir2:pass222,sir3:pass333,sir4:pass444',
+    sessionSecret: 'unit-test-secret',
+    screenshotDir,
+    storeOptions: {
+      storageMode: 'local',
+      localFilePath: file,
+      seedDemo: false,
+    },
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  const paidBase = {
+    name: '支付截图客户',
+    email: 'paid-shot@example.com',
+    plan: 'Claude',
+    planDetail: 'Pro',
+    price: 88,
+    currency: 'CNY',
+    delivered: '否',
+    startDate: '09/12/2026',
+    nextRenewalDate: '09/01/2027',
+    warrantyTier: 'Yes',
+  };
+
+  try {
+    const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'sir1', password: 'pass111' }),
+    });
+    const cookie = loginRes.headers.get('set-cookie')?.split(';')[0] || '';
+
+    const paidWithoutShot = await fetch(`${baseUrl}/api/records`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ ...paidBase, paid: '是' }),
+    });
+    assert.equal(paidWithoutShot.status, 400);
+    const paidWithoutShotBody = await paidWithoutShot.json();
+    assert.equal(paidWithoutShotBody.errors.paymentScreenshot, '已支付订单必须上传收款截图');
+
+    const paidWithShot = await fetch(`${baseUrl}/api/records`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        ...paidBase,
+        paid: '是',
+        paymentScreenshotData: TINY_PNG_BASE64,
+        paymentScreenshotMime: 'image/png',
+        paymentScreenshotFileName: 'pay.png',
+      }),
+    });
+    assert.equal(paidWithShot.status, 201);
+    const createdPaid = (await paidWithShot.json()).record;
+    assert.ok(createdPaid.paymentScreenshot);
+
+    await new Promise((r) => setTimeout(r, 15));
+    const editKeepShot = await fetch(`${baseUrl}/api/records/${encodeURIComponent(createdPaid.id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        ...paidBase,
+        name: '支付截图客户改名',
+        paid: '是',
+        expectedUpdatedAt: createdPaid.updatedAt,
+      }),
+    });
+    assert.equal(editKeepShot.status, 200);
+    const editedPaid = (await editKeepShot.json()).record;
+    assert.equal(editedPaid.paymentScreenshot, createdPaid.paymentScreenshot);
+    assert.equal(editedPaid.name, '支付截图客户改名');
+
+    const unpaidWithoutShot = await fetch(`${baseUrl}/api/records`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        ...paidBase,
+        name: '未支付客户',
+        email: 'unpaid-shot@example.com',
+        paid: '否',
+      }),
+    });
+    assert.equal(unpaidWithoutShot.status, 201);
+    const createdUnpaid = (await unpaidWithoutShot.json()).record;
+    assert.equal(createdUnpaid.paymentScreenshot, '');
+
+    await new Promise((r) => setTimeout(r, 15));
+    const unpaidToPaidWithoutShot = await fetch(
+      `${baseUrl}/api/records/${encodeURIComponent(createdUnpaid.id)}`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify({
+          ...paidBase,
+          name: '未支付客户',
+          email: 'unpaid-shot@example.com',
+          paid: '是',
+          expectedUpdatedAt: createdUnpaid.updatedAt,
+        }),
+      }
+    );
+    assert.equal(unpaidToPaidWithoutShot.status, 400);
+    const unpaidToPaidBody = await unpaidToPaidWithoutShot.json();
+    assert.equal(unpaidToPaidBody.errors.paymentScreenshot, '已支付订单必须上传收款截图');
   } finally {
     await new Promise((resolve) => server.close(resolve));
     fs.rmSync(dir, { recursive: true, force: true });

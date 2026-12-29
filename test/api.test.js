@@ -190,6 +190,7 @@ test('Google Sheets A:S plus AA:AB serialization round-trips cleanly', () => {
     updatedBy: 'goodsir2',
     warrantyTier: 'Yes',
     paymentScreenshot: 'https://drive.google.com/file/d/abc123/view',
+    accountId: '',
   };
   const row = recordToRow(rec);
   const extra = recordToExtraRow(rec);

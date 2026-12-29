@@ -9,12 +9,25 @@ const { createStore } = require('./lib/storeFactory');
 const { validateRecordInput } = require('./lib/validation');
 const { LocalScreenshotStore, applyLocalScreenshotUpload } = require('./lib/screenshots');
 const { generateRecordId } = require('./lib/localStore');
+const {
+  validateTransactionInput,
+  generateTransactionId,
+  computeOrderTotals,
+  computeLedgerSummaries,
+  buildInitialTransactionFromRecord,
+  hasInitialTransaction,
+  applyParentSyncPatch,
+  isoToDdMmYyyy,
+  serializeScreenshotUrls,
+  parseScreenshotUrls,
+  normalizeTransactionScreenshots,
+} = require('./lib/transactions');
 
 loadEnv();
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const SCREENSHOT_DIR = path.join(__dirname, 'data', 'screenshots');
-const JSON_BODY_LIMIT = 4 * 1024 * 1024;
+const JSON_BODY_LIMIT = 16 * 1024 * 1024;
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -125,6 +138,52 @@ function createApp(options = {}) {
     options.screenshotStore ||
     new LocalScreenshotStore(options.screenshotDir || SCREENSHOT_DIR);
   const usesAppsScriptUploads = store.subMode === 'apps-script';
+
+  function storeSupportsTransactions() {
+    return typeof store.listTransactions === 'function' && typeof store.addTransaction === 'function';
+  }
+
+  async function maybeLogInitialTransaction(record, actor) {
+    if (usesAppsScriptUploads || !storeSupportsTransactions()) return null;
+    if (!record || record.paid !== '是') return null;
+    const existing = await store.listTransactions({ orderId: record.id });
+    if (hasInitialTransaction(existing, record.id)) return null;
+    const initial = buildInitialTransactionFromRecord(record, { actor });
+    if (!initial) return null;
+    return store.addTransaction(initial);
+  }
+
+  function applyLocalTransactionScreenshots(data, record, transactionId, existingUrls = []) {
+    const next = { ...data };
+    const kept = data.appendScreenshots
+      ? parseScreenshotUrls(existingUrls)
+      : parseScreenshotUrls(data.screenshotUrls && data.screenshotUrls.length ? data.screenshotUrls : data.screenshotUrl);
+    const uploaded = [];
+    for (const shot of data.screenshots || []) {
+      uploaded.push(
+        screenshotStore.save(
+          {
+            paymentScreenshotData: shot.data,
+            paymentScreenshotMime: shot.mime,
+            email: record.email,
+            plan: record.plan,
+            planDetail: next.plan || record.planDetail,
+            startDate: isoToDdMmYyyy(next.transactionDate) || record.startDate,
+          },
+          { recordId: transactionId, kind: String(next.type || data.type || '').toLowerCase() }
+        )
+      );
+    }
+    const urls = parseScreenshotUrls([...(kept.length ? kept : parseScreenshotUrls(existingUrls)), ...uploaded]);
+    next.screenshotUrls = urls;
+    next.screenshotUrl = urls[0] || '';
+    delete next.screenshotData;
+    delete next.screenshotMime;
+    delete next.screenshotFileName;
+    delete next.screenshots;
+    delete next.existingScreenshot;
+    return next;
+  }
 
   async function safeListDynamicAdmins() {
     if (typeof store.listAdmins !== 'function') return [];
@@ -325,6 +384,7 @@ function createApp(options = {}) {
             );
           }
           const created = await store.create(payload, { actor: session.username });
+          await maybeLogInitialTransaction(created, session.username);
           return sendJson(res, 201, {
             ok: true,
             record: created,
@@ -371,6 +431,7 @@ function createApp(options = {}) {
                 message: '未找到该条记录。',
               });
             }
+            await maybeLogInitialTransaction(updated, session.username);
             return sendJson(res, 200, {
               ok: true,
               record: updated,
@@ -391,6 +452,196 @@ function createApp(options = {}) {
               id,
               message: '已删除该条记录',
             });
+          }
+        }
+
+        if (pathname === '/api/transactions' && method === 'GET') {
+          if (!storeSupportsTransactions()) {
+            return sendJson(res, 501, {
+              ok: false,
+              message: '当前存储后端尚未支持 Transactions 流水。',
+            });
+          }
+          const orderId = String(url.searchParams.get('orderId') || '').trim();
+          const transactions = await store.listTransactions({ orderId });
+          const records = await store.list();
+          const payload = {
+            ok: true,
+            transactions,
+            summaries: computeLedgerSummaries(records, orderId ? await store.listTransactions() : transactions),
+          };
+          if (orderId) {
+            const record = records.find((r) => r.id === orderId) || null;
+            const totals = computeOrderTotals(record, transactions);
+            payload.record = record;
+            payload.timeline = totals.timeline;
+            payload.totalPaid = totals.totalPaid;
+            payload.totalRefunded = totals.totalRefunded;
+            payload.netReceived = totals.netReceived;
+          }
+          return sendJson(res, 200, payload);
+        }
+
+        if (pathname === '/api/transactions' && method === 'POST') {
+          if (!storeSupportsTransactions()) {
+            return sendJson(res, 501, {
+              ok: false,
+              message: '当前存储后端尚未支持 Transactions 流水。',
+            });
+          }
+          const body = await readJsonBody(req);
+          if (usesAppsScriptUploads) {
+            const created = await store.addTransaction(
+              { ...body, operator: session.username },
+              { actor: session.username }
+            );
+            const records = await store.list();
+            const record = records.find((r) => r.id === String(body.orderId || '').trim()) || null;
+            const orderTx = await store.listTransactions({ orderId: record ? record.id : body.orderId });
+            const totals = computeOrderTotals(record, orderTx);
+            return sendJson(res, 201, {
+              ok: true,
+              transaction: created,
+              record,
+              timeline: totals.timeline,
+              totalPaid: totals.totalPaid,
+              totalRefunded: totals.totalRefunded,
+              netReceived: totals.netReceived,
+              message: '已记入流水',
+            });
+          }
+
+          const validated = validateTransactionInput(body);
+          if (!validated.ok) {
+            return sendJson(res, 400, {
+              ok: false,
+              message: validated.message,
+              errors: validated.errors,
+            });
+          }
+          const records = await store.list();
+          const record = records.find((r) => r.id === validated.data.orderId);
+          if (!record) {
+            return sendJson(res, 404, { ok: false, message: '未找到对应订单。' });
+          }
+          const existingTx = await store.listTransactions({ orderId: record.id });
+          if (validated.data.type === 'Initial' && hasInitialTransaction(existingTx, record.id)) {
+            return sendJson(res, 409, {
+              ok: false,
+              message: '该订单已有首付流水，请勿重复补录。',
+            });
+          }
+          const transactionId = generateTransactionId();
+          const prepared = applyLocalTransactionScreenshots(validated.data, record, transactionId);
+          const created = await store.addTransaction({
+            id: transactionId,
+            orderId: record.id,
+            accountId: record.accountId || '',
+            deliveryEmail: record.deliveryEmail || '',
+            type: prepared.type,
+            plan: prepared.plan || record.planDetail || record.plan || '',
+            amount: prepared.amount,
+            currency: prepared.currency || record.currency || 'CNY',
+            transactionDate: prepared.transactionDate,
+            screenshotUrl: serializeScreenshotUrls(prepared.screenshotUrls),
+            screenshotUrls: prepared.screenshotUrls || [],
+            notes: prepared.notes || '',
+            operator: session.username,
+            createdAt: new Date().toISOString(),
+          });
+          let updatedRecord = record;
+          const patch = applyParentSyncPatch(record, validated.data);
+          if (patch && typeof store.patchRecordFields === 'function') {
+            updatedRecord = (await store.patchRecordFields(record.id, patch, { actor: session.username })) || record;
+          }
+          const orderTx = await store.listTransactions({ orderId: record.id });
+          const totals = computeOrderTotals(updatedRecord, orderTx);
+          return sendJson(res, 201, {
+            ok: true,
+            transaction: created,
+            record: updatedRecord,
+            timeline: totals.timeline,
+            totalPaid: totals.totalPaid,
+            totalRefunded: totals.totalRefunded,
+            netReceived: totals.netReceived,
+            message: '已记入流水',
+          });
+        }
+
+        const transactionIdMatch = /^\/api\/transactions\/([^/]+)$/.exec(pathname);
+        if (transactionIdMatch) {
+          if (!storeSupportsTransactions()) {
+            return sendJson(res, 501, {
+              ok: false,
+              message: '当前存储后端尚未支持 Transactions 流水。',
+            });
+          }
+          const txId = decodeURIComponent(transactionIdMatch[1]);
+
+          if (method === 'PUT') {
+            const body = await readJsonBody(req);
+            if (usesAppsScriptUploads) {
+              const updated = await store.updateTransaction(txId, {
+                ...body,
+                operator: session.username,
+              });
+              if (!updated) {
+                return sendJson(res, 404, { ok: false, message: '未找到该条流水。' });
+              }
+              return sendJson(res, 200, { ok: true, transaction: updated, message: '已更新流水' });
+            }
+            const allTx = await store.listTransactions();
+            const existing = allTx.find((tx) => tx.id === txId);
+            if (!existing) {
+              return sendJson(res, 404, { ok: false, message: '未找到该条流水。' });
+            }
+            const existingNormalized = normalizeTransactionScreenshots(existing);
+            const validated = validateTransactionInput(
+              { ...existingNormalized, ...body, orderId: existing.orderId },
+              {
+                existingScreenshot: serializeScreenshotUrls(
+                  existingNormalized.screenshotUrls || existingNormalized.screenshotUrl
+                ),
+              }
+            );
+            if (!validated.ok) {
+              return sendJson(res, 400, {
+                ok: false,
+                message: validated.message,
+                errors: validated.errors,
+              });
+            }
+            const records = await store.list();
+            const record = records.find((r) => r.id === existing.orderId);
+            if (!record) {
+              return sendJson(res, 404, { ok: false, message: '未找到对应订单。' });
+            }
+            const prepared = applyLocalTransactionScreenshots(
+              validated.data,
+              record,
+              txId,
+              existingNormalized.screenshotUrls || []
+            );
+            const updated = await store.updateTransaction(txId, {
+              type: prepared.type,
+              plan: prepared.plan,
+              amount: prepared.amount,
+              currency: prepared.currency,
+              transactionDate: prepared.transactionDate,
+              screenshotUrl: serializeScreenshotUrls(prepared.screenshotUrls),
+              screenshotUrls: prepared.screenshotUrls || [],
+              notes: prepared.notes,
+              operator: session.username,
+            });
+            return sendJson(res, 200, { ok: true, transaction: updated, message: '已更新流水' });
+          }
+
+          if (method === 'DELETE') {
+            const removed = await store.deleteTransaction(txId);
+            if (!removed) {
+              return sendJson(res, 404, { ok: false, message: '未找到该条流水。' });
+            }
+            return sendJson(res, 200, { ok: true, id: txId, message: '已删除该条流水' });
           }
         }
 

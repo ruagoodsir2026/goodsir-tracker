@@ -1,0 +1,570 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const { createApp } = require('../server');
+const {
+  TRANSACTION_HEADERS,
+  validateTransactionInput,
+  computeOrderTotals,
+  buildOrderTimeline,
+  hasInitialTransaction,
+  transactionToRow,
+  rowToTransaction,
+  applyParentSyncPatch,
+  parseScreenshotUrls,
+  serializeScreenshotUrls,
+} = require('../lib/transactions');
+const { buildScreenshotFileName } = require('../lib/screenshots');
+
+const TINY_PNG_BASE64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+function createTempDbPath() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'goodsir-tx-'));
+  return { dir, file: path.join(dir, 'records.json') };
+}
+
+test('Transaction headers, row round-trip, and positive refund amounts stay consistent', () => {
+  assert.deepEqual(TRANSACTION_HEADERS, [
+    'Transaction ID',
+    'Order ID',
+    'Account ID',
+    'Delivery Email',
+    'Type',
+    'Plan',
+    'Amount',
+    'Currency',
+    'Transaction Date',
+    'Screenshot URLs',
+    'Notes',
+    'Operator',
+    'Created At',
+  ]);
+
+  const tx = {
+    id: 'TX-1',
+    orderId: 'GS-1',
+    accountId: 'C0004',
+    deliveryEmail: 'buyer@goodsir.vip',
+    type: 'Refund',
+    plan: 'Ultra',
+    amount: 50,
+    currency: 'CNY',
+    transactionDate: '2026-12-18',
+    screenshotUrl: 'https://drive.google.com/file/d/abc/view',
+    notes: '10-day ban 50% refund',
+    operator: 'sir1',
+    createdAt: '2026-12-18T08:00:00.000Z',
+    synthetic: false,
+  };
+  const parsed = rowToTransaction(transactionToRow(tx));
+  assert.equal(parsed.amount, 50);
+  assert.equal(parsed.type, 'Refund');
+  assert.equal(parsed.accountId, 'C0004');
+  assert.deepEqual(parsed.screenshotUrls, ['https://drive.google.com/file/d/abc/view']);
+
+  const multi = rowToTransaction([
+    'TX-3',
+    'GS-1',
+    'C0004',
+    'buyer@goodsir.vip',
+    'Refund',
+    'Ultra',
+    50,
+    'CNY',
+    '2026-12-18',
+    'https://drive.google.com/file/d/one/view\nhttps://drive.google.com/file/d/two/view',
+    'two shots',
+    'sir1',
+    '2026-12-18T08:00:00.000Z',
+  ]);
+  assert.equal(multi.screenshotUrls.length, 2);
+  assert.equal(multi.screenshotUrl, 'https://drive.google.com/file/d/one/view');
+  assert.equal(
+    serializeScreenshotUrls(multi.screenshotUrls),
+    'https://drive.google.com/file/d/one/view\nhttps://drive.google.com/file/d/two/view'
+  );
+  assert.deepEqual(parseScreenshotUrls('https://drive.google.com/file/d/legacy/view'), [
+    'https://drive.google.com/file/d/legacy/view',
+  ]);
+
+  const negativeStored = rowToTransaction([
+    'TX-2',
+    'GS-1',
+    '',
+    '',
+    'Refund',
+    'Max',
+    -80,
+    'CNY',
+    '2026-12-19',
+    '',
+    '',
+    'sir1',
+    '',
+  ]);
+  assert.equal(negativeStored.amount, 80);
+});
+
+test('Legacy paid orders use baseline Initial totals without double-counting a logged Initial', () => {
+  const record = {
+    id: 'GS-LEGACY',
+    paid: '是',
+    price: 2999,
+    currency: 'CNY',
+    plan: 'Claude',
+    planDetail: 'Max',
+    startDate: '11/11/2026',
+    createdAt: '2026-11-11T09:30:00.000Z',
+    paymentScreenshot: '/uploads/screenshots/chen.png',
+    deliveryEmail: 'chen.claude@goodsir.vip',
+    updatedBy: 'sir1',
+  };
+
+  const legacyOnly = computeOrderTotals(record, []);
+  assert.equal(legacyOnly.totalPaid, 2999);
+  assert.equal(legacyOnly.totalRefunded, 0);
+  assert.equal(legacyOnly.netReceived, 2999);
+  assert.equal(legacyOnly.timeline.length, 1);
+  assert.equal(legacyOnly.timeline[0].synthetic, true);
+  assert.equal(legacyOnly.timeline[0].type, 'Initial');
+
+  const withUpgradeRefund = computeOrderTotals(record, [
+    {
+      id: 'TX-U',
+      orderId: 'GS-LEGACY',
+      type: 'Upgrade',
+      amount: 800,
+      transactionDate: '2026-12-10',
+      createdAt: '2026-12-10T04:00:00.000Z',
+    },
+    {
+      id: 'TX-R',
+      orderId: 'GS-LEGACY',
+      type: 'Refund',
+      amount: 400,
+      transactionDate: '2026-12-18',
+      createdAt: '2026-12-18T08:00:00.000Z',
+    },
+  ]);
+  assert.equal(withUpgradeRefund.totalPaid, 3799);
+  assert.equal(withUpgradeRefund.totalRefunded, 400);
+  assert.equal(withUpgradeRefund.netReceived, 3399);
+  assert.equal(withUpgradeRefund.timeline[0].synthetic, true);
+
+  const loggedInitial = [
+    {
+      id: 'TX-I',
+      orderId: 'GS-LEGACY',
+      type: 'Initial',
+      amount: 2999,
+      transactionDate: '2026-11-11',
+      createdAt: '2026-11-11T09:30:00.000Z',
+    },
+    {
+      id: 'TX-U',
+      orderId: 'GS-LEGACY',
+      type: 'Upgrade',
+      amount: 800,
+      transactionDate: '2026-12-10',
+      createdAt: '2026-12-10T04:00:00.000Z',
+    },
+  ];
+  assert.equal(hasInitialTransaction(loggedInitial, 'GS-LEGACY'), true);
+  const noDoubleCount = computeOrderTotals(record, loggedInitial);
+  assert.equal(noDoubleCount.totalPaid, 3799);
+  assert.equal(noDoubleCount.timeline.every((tx) => !tx.synthetic), true);
+  assert.equal(buildOrderTimeline(record, loggedInitial).length, 2);
+});
+
+test('Transaction validation keeps Amount positive and parent sync only for Upgrade/Renewal', () => {
+  const ok = validateTransactionInput({
+    orderId: 'GS-1',
+    type: '退款',
+    amount: 50,
+    currency: 'cny',
+    transactionDate: '18/12/2026',
+    notes: '10-day ban 50% refund',
+  });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.data.type, 'Refund');
+  assert.equal(ok.data.amount, 50);
+  assert.equal(ok.data.transactionDate, '2026-12-18');
+  assert.equal(ok.data.currency, 'CNY');
+
+  const negative = validateTransactionInput({
+    orderId: 'GS-1',
+    type: 'Refund',
+    amount: -50,
+    transactionDate: '2026-12-18',
+  });
+  assert.equal(negative.ok, false);
+
+  const badSync = validateTransactionInput({
+    orderId: 'GS-1',
+    type: 'Refund',
+    amount: 10,
+    transactionDate: '2026-12-18',
+    syncParent: true,
+  });
+  assert.equal(badSync.ok, false);
+
+  const upgrade = validateTransactionInput({
+    orderId: 'GS-1',
+    type: 'Upgrade',
+    amount: 800,
+    plan: 'Ultra',
+    transactionDate: '2026-12-10',
+    syncParent: true,
+    syncPlanDetail: 'Ultra',
+    syncNextRenewalDate: '13/01/2027',
+  });
+  assert.equal(upgrade.ok, true);
+  assert.deepEqual(applyParentSyncPatch({ planDetail: 'Max' }, upgrade.data), {
+    planDetail: 'Ultra',
+    nextRenewalDate: '13/01/2027',
+  });
+});
+
+test('Transaction screenshot filenames include YYYY-MM-type without colliding with original shots', () => {
+  const original = buildScreenshotFileName({
+    startDate: '09/12/2026',
+    recordId: 'GS-1',
+    ext: 'png',
+    timestamp: 1,
+    rand: 'abcd',
+  });
+  const upgrade = buildScreenshotFileName({
+    startDate: '10/12/2026',
+    recordId: 'TX-1',
+    ext: 'jpg',
+    timestamp: 2,
+    rand: 'efgh',
+    kind: 'upgrade',
+  });
+  assert.equal(original, '2026-12_GS-1_1_abcd.png');
+  assert.equal(upgrade, '2026-12-upgrade_TX-1_2_efgh.jpg');
+});
+
+test('Apps Script source creates Transactions sheet and never writes GoodSirRecords T:Z', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'google-apps-script', 'Code.gs'), 'utf8');
+  assert.match(src, /TRANSACTIONS_SHEET_NAME = 'Transactions'/);
+  assert.match(src, /action === 'getTransactions'/);
+  assert.match(src, /action === 'addTransaction'/);
+  assert.match(src, /action === 'updateTransaction'/);
+  assert.match(src, /action === 'deleteTransaction'/);
+  assert.match(src, /maybeLogInitialTransaction/);
+  assert.match(src, /ACCOUNT_ID_COLUMN = 20/);
+  assert.match(src, /getRange\(2, ACCOUNT_ID_COLUMN, lastRow - 1, 1\)\.getValues\(\)/);
+  assert.doesNotMatch(src, /getRange\(2, ACCOUNT_ID_COLUMN[\s\S]{0,40}setValues/);
+  assert.doesNotMatch(src, /getRange\('T1:Z1'\)\.setValues/);
+  assert.match(src, /kindToken \? monthKey \+ '-' \+ kindToken/);
+  assert.match(src, /Screenshot URLs/);
+  const appSrc = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'app.js'), 'utf8');
+  assert.match(appSrc, /Array\.from\(txAppendInput\.files \|\| \[\]\)/);
+  assert.match(appSrc, /appendScreenshots: true/);
+});
+
+test('Local API logs Initial, records Upgrade/Renewal/Refund, syncs parent order, and keeps original screenshot', async () => {
+  const { dir, file } = createTempDbPath();
+  const screenshotDir = path.join(dir, 'screenshots');
+  const { server } = createApp({
+    adminAccounts: 'sir1:pass111',
+    sessionSecret: 'unit-test-secret',
+    screenshotDir,
+    storeOptions: {
+      storageMode: 'local',
+      localFilePath: file,
+      seedDemo: false,
+    },
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const unauth = await fetch(`${baseUrl}/api/transactions`);
+    assert.equal(unauth.status, 401);
+
+    const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'sir1', password: 'pass111' }),
+    });
+    const cookie = loginRes.headers.get('set-cookie')?.split(';')[0] || '';
+
+    const createRes = await fetch(`${baseUrl}/api/records`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        name: '流水客户',
+        email: 'ledger@example.com',
+        plan: 'Claude',
+        planDetail: 'Max',
+        price: 2999,
+        currency: 'CNY',
+        paid: '是',
+        delivered: '是',
+        deliveryEmail: 'ledger.claude@goodsir.vip',
+        accountStatus: 'ON',
+        startDate: '09/12/2026',
+        nextRenewalDate: '09/01/2027',
+        warrantyTier: 'Yes',
+        paymentScreenshotData: TINY_PNG_BASE64,
+        paymentScreenshotMime: 'image/png',
+      }),
+    });
+    assert.equal(createRes.status, 201);
+    const created = (await createRes.json()).record;
+    const originalShot = created.paymentScreenshot;
+    assert.ok(originalShot);
+
+    const listed = await fetch(`${baseUrl}/api/transactions?orderId=${encodeURIComponent(created.id)}`, {
+      headers: { Cookie: cookie },
+    });
+    assert.equal(listed.status, 200);
+    const listedBody = await listed.json();
+    assert.equal(listedBody.transactions.length, 1);
+    assert.equal(listedBody.transactions[0].type, 'Initial');
+    assert.equal(listedBody.transactions[0].amount, 2999);
+    assert.equal(listedBody.totalPaid, 2999);
+    assert.equal(listedBody.netReceived, 2999);
+    assert.equal(listedBody.timeline[0].synthetic, false);
+
+    const upgradeRes = await fetch(`${baseUrl}/api/transactions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        orderId: created.id,
+        type: 'Upgrade',
+        amount: 800,
+        currency: 'CNY',
+        transactionDate: '2026-12-10',
+        plan: 'Ultra',
+        notes: 'Mid-cycle upgrade Max -> Ultra to 2027-01-13',
+        screenshotData: TINY_PNG_BASE64,
+        screenshotMime: 'image/png',
+        syncParent: true,
+        syncPlanDetail: 'Ultra',
+        syncNextRenewalDate: '13/01/2027',
+      }),
+    });
+    assert.equal(upgradeRes.status, 201);
+    const upgraded = await upgradeRes.json();
+    assert.equal(upgraded.transaction.type, 'Upgrade');
+    assert.equal(upgraded.transaction.amount, 800);
+    assert.match(upgraded.transaction.screenshotUrl, /2026-12-upgrade_/);
+    assert.equal(upgraded.record.planDetail, 'Ultra');
+    assert.equal(upgraded.record.nextRenewalDate, '13/01/2027');
+    assert.equal(upgraded.record.paymentScreenshot, originalShot);
+    assert.equal(upgraded.totalPaid, 3799);
+    assert.equal(upgraded.netReceived, 3799);
+
+    const refundRes = await fetch(`${baseUrl}/api/transactions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        orderId: created.id,
+        type: 'Refund',
+        amount: 400,
+        currency: 'CNY',
+        transactionDate: '2026-12-18',
+        plan: 'Ultra',
+        notes: '10-day ban 50% refund',
+        paymentScreenshotData: TINY_PNG_BASE64,
+        paymentScreenshotMime: 'image/png',
+      }),
+    });
+    assert.equal(refundRes.status, 201);
+    const refunded = await refundRes.json();
+    assert.equal(refunded.transaction.amount, 400);
+    assert.match(refunded.transaction.screenshotUrl, /2026-12-refund_/);
+    assert.equal(refunded.transaction.screenshotUrls.length, 1);
+
+    const multiShotRes = await fetch(`${baseUrl}/api/transactions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        orderId: created.id,
+        type: 'Refund',
+        amount: 10,
+        currency: 'CNY',
+        transactionDate: '2026-12-19',
+        plan: 'Ultra',
+        notes: 'reseller settlement with chat + transfer shots',
+        screenshots: [
+          { data: TINY_PNG_BASE64, mime: 'image/png', fileName: 'chat.png' },
+          { data: TINY_PNG_BASE64, mime: 'image/png', fileName: 'transfer.png' },
+        ],
+      }),
+    });
+    assert.equal(multiShotRes.status, 201);
+    const multiShot = await multiShotRes.json();
+    assert.equal(multiShot.transaction.screenshotUrls.length, 2);
+    assert.match(multiShot.transaction.screenshotUrls[0], /2026-12-refund_/);
+    assert.match(multiShot.transaction.screenshotUrls[1], /2026-12-refund_/);
+    assert.notEqual(multiShot.transaction.screenshotUrls[0], multiShot.transaction.screenshotUrls[1]);
+
+    const appendRes = await fetch(
+      `${baseUrl}/api/transactions/${encodeURIComponent(multiShot.transaction.id)}`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify({
+          appendScreenshots: true,
+          screenshots: [{ data: TINY_PNG_BASE64, mime: 'image/png', fileName: 'followup.png' }],
+        }),
+      }
+    );
+    assert.equal(appendRes.status, 200);
+    const appended = await appendRes.json();
+    assert.equal(appended.transaction.screenshotUrls.length, 3);
+    assert.equal(refunded.totalPaid, 3799);
+    assert.equal(refunded.totalRefunded, 400);
+    assert.equal(refunded.netReceived, 3399);
+    assert.equal(refunded.record.paymentScreenshot, originalShot);
+
+    const renewalRes = await fetch(`${baseUrl}/api/transactions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        orderId: created.id,
+        type: 'Renewal',
+        amount: 2999,
+        currency: 'CNY',
+        transactionDate: '2027-01-13',
+        plan: 'Ultra',
+        notes: 'Monthly renewal',
+        syncParent: true,
+        syncNextRenewalDate: '13/02/2027',
+      }),
+    });
+    assert.equal(renewalRes.status, 201);
+    const renewed = await renewalRes.json();
+    assert.equal(renewed.record.nextRenewalDate, '13/02/2027');
+    assert.equal(renewed.totalPaid, 6798);
+    assert.equal(renewed.totalRefunded, 410);
+    assert.equal(renewed.netReceived, 6388);
+
+    const dupInitial = await fetch(`${baseUrl}/api/transactions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        orderId: created.id,
+        type: 'Initial',
+        amount: 2999,
+        transactionDate: '2026-12-09',
+      }),
+    });
+    assert.equal(dupInitial.status, 409);
+
+    const recordsAfter = await fetch(`${baseUrl}/api/records`, { headers: { Cookie: cookie } });
+    const recordsBody = await recordsAfter.json();
+    assert.equal(recordsBody.records.length, 1);
+    assert.equal(recordsBody.records[0].id, created.id);
+
+    const txId = refunded.transaction.id;
+    const delTx = await fetch(`${baseUrl}/api/transactions/${encodeURIComponent(txId)}`, {
+      method: 'DELETE',
+      headers: { Cookie: cookie },
+    });
+    assert.equal(delTx.status, 200);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Legacy local rows without Initial transactions still show baseline totals', async () => {
+  const { dir, file } = createTempDbPath();
+  fs.writeFileSync(
+    file,
+    JSON.stringify(
+      [
+        {
+          id: 'GS-OLD-1',
+          name: '旧客户',
+          email: 'old@example.com',
+          plan: 'Claude',
+          planDetail: 'Pro',
+          price: 199,
+          currency: 'CNY',
+          paid: '是',
+          delivered: '否',
+          startDate: '01/12/2026',
+          nextRenewalDate: '01/01/2027',
+          paymentScreenshot: '',
+          createdAt: '2026-12-01T00:00:00.000Z',
+          updatedAt: '2026-12-01T00:00:00.000Z',
+          updatedBy: 'sir1',
+        },
+      ],
+      null,
+      2
+    )
+  );
+  fs.writeFileSync(path.join(dir, 'transactions.json'), '[]');
+  fs.writeFileSync(path.join(dir, 'admins.json'), '[]');
+
+  const { server } = createApp({
+    adminAccounts: 'sir1:pass111',
+    sessionSecret: 'unit-test-secret',
+    storeOptions: {
+      storageMode: 'local',
+      localFilePath: file,
+      seedDemo: false,
+    },
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'sir1', password: 'pass111' }),
+    });
+    const cookie = loginRes.headers.get('set-cookie')?.split(';')[0] || '';
+    const res = await fetch(`${baseUrl}/api/transactions?orderId=GS-OLD-1`, {
+      headers: { Cookie: cookie },
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.transactions.length, 0);
+    assert.equal(body.timeline.length, 1);
+    assert.equal(body.timeline[0].synthetic, true);
+    assert.equal(body.timeline[0].amount, 199);
+    assert.equal(body.totalPaid, 199);
+    assert.equal(body.netReceived, 199);
+
+    const backfill = await fetch(`${baseUrl}/api/transactions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        orderId: 'GS-OLD-1',
+        type: 'Initial',
+        amount: 199,
+        currency: 'CNY',
+        transactionDate: '2026-12-01',
+        plan: 'Pro',
+        notes: '首付补录',
+      }),
+    });
+    assert.equal(backfill.status, 201);
+    const after = await fetch(`${baseUrl}/api/transactions?orderId=GS-OLD-1`, {
+      headers: { Cookie: cookie },
+    });
+    const afterBody = await after.json();
+    assert.equal(afterBody.transactions.length, 1);
+    assert.equal(afterBody.timeline[0].synthetic, false);
+    assert.equal(afterBody.totalPaid, 199);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

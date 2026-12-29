@@ -33,7 +33,12 @@ const {
   screenshotPlanToken,
   buildScreenshotFileName,
 } = require('../lib/screenshots');
-const { parsePricingSheetValues, buildLocalPreviewPricing } = require('../lib/pricing');
+const {
+  parsePricingSheetValues,
+  buildLocalPreviewPricing,
+  extractPlanCatalog,
+  lookupOfficialCompanyNet,
+} = require('../lib/pricing');
 
 const TINY_PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
@@ -1162,6 +1167,97 @@ test('GET /api/pricing requires login and returns parsed local preview pricing',
     await new Promise((resolve) => server.close(resolve));
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('Pricing catalog extracts official price and commission for company net received', () => {
+  const preview = buildLocalPreviewPricing();
+  const catalog = extractPlanCatalog(preview);
+  assert.equal(catalog.Pro.commission, 30);
+  assert.equal(catalog.Pro.prices.No, 249);
+  assert.equal(catalog.Pro.prices.Yes, 379);
+  assert.equal(catalog.Max.prices.No, 1199);
+  assert.equal(catalog.Ultra.prices.Yes, 3999);
+
+  assert.deepEqual(lookupOfficialCompanyNet(preview, 'Pro', 'No'), {
+    planDetail: 'Pro',
+    warrantyTier: 'No',
+    officialPrice: 249,
+    commission: 30,
+    companyReceivedAmount: 219,
+  });
+  assert.equal(lookupOfficialCompanyNet(preview, 'Pro', 'Yes').companyReceivedAmount, 349);
+  assert.equal(lookupOfficialCompanyNet(preview, 'Max', 'No').companyReceivedAmount, 1099);
+  assert.equal(lookupOfficialCompanyNet(preview, 'Max', 'Yes').companyReceivedAmount, 1799);
+  assert.equal(lookupOfficialCompanyNet(preview, 'Ultra', 'No').companyReceivedAmount, 2149);
+  assert.equal(lookupOfficialCompanyNet(preview, 'Ultra', 'Yes').companyReceivedAmount, 3849);
+
+  const live = parsePricingSheetValues([
+    ['GoodSir Official Sales Pricing', '', '', '', ''],
+    ['1. Claude Monthly Subscriptions (CNY)', '', '', '', ''],
+    ['Plan', 'No Warranty (CNY)', '10-Day 50% Warranty (CNY)', 'Sales Commission (CNY)', 'Notes'],
+    ['Pro', '259', '389', '35', 'updated'],
+    ['Max', '1299', '1999', '110', 'updated'],
+  ]);
+  const liveNet = lookupOfficialCompanyNet({ sections: live.sections }, 'Pro', 'Yes');
+  assert.equal(liveNet.officialPrice, 389);
+  assert.equal(liveNet.commission, 35);
+  assert.equal(liveNet.companyReceivedAmount, 354);
+});
+
+test('Paid create accepts companyReceivedAmount including 0, and omitted stays backward compatible', () => {
+  const omitted = validateRecordInput({
+    name: '兼容客户',
+    email: 'compat@example.com',
+    plan: 'Claude',
+    planDetail: 'Pro',
+    price: 340,
+    currency: 'CNY',
+    paid: '是',
+    delivered: '否',
+    startDate: '0',
+    nextRenewalDate: '0',
+    paymentScreenshotData: TINY_PNG_BASE64,
+    paymentScreenshotMime: 'image/png',
+  });
+  assert.equal(omitted.ok, true);
+  assert.equal(omitted.data.companyReceivedAmount, undefined);
+
+  const zero = validateRecordInput({
+    name: '抵扣客户',
+    email: 'zero@example.com',
+    plan: 'Claude',
+    planDetail: 'Pro',
+    price: 340,
+    companyReceivedAmount: 0,
+    currency: 'CNY',
+    paid: '是',
+    delivered: '否',
+    startDate: '0',
+    nextRenewalDate: '0',
+    paymentScreenshotData: TINY_PNG_BASE64,
+    paymentScreenshotMime: 'image/png',
+  });
+  assert.equal(zero.ok, true);
+  assert.equal(zero.data.companyReceivedAmount, 0);
+
+  const distinct = validateRecordInput({
+    name: '分账客户',
+    email: 'split@example.com',
+    plan: 'Claude',
+    planDetail: 'Pro',
+    price: 340,
+    companyReceivedAmount: 270,
+    currency: 'CNY',
+    paid: '是',
+    delivered: '否',
+    startDate: '0',
+    nextRenewalDate: '0',
+    paymentScreenshotData: TINY_PNG_BASE64,
+    paymentScreenshotMime: 'image/png',
+  });
+  assert.equal(distinct.ok, true);
+  assert.equal(distinct.data.price, 340);
+  assert.equal(distinct.data.companyReceivedAmount, 270);
 });
 
 test('Frontend and Code.gs never mention Company MSRP', () => {

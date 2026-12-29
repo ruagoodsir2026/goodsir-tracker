@@ -26,7 +26,7 @@
     phone: '电话',
     plan: '购买方案',
     planDetail: '具体计划',
-    price: '方案价格',
+    price: '成交价',
     currency: '币种',
     paid: '是否支付',
     delivered: '是否交付',
@@ -109,6 +109,15 @@
     isLoadingRecords: false,
     pricing: null,
     isLoadingPricing: false,
+    companyReceivedManualOverride: false,
+    applyingAutoCompanyReceived: false,
+  };
+
+  const DEFAULT_PLAN_COMMISSIONS = { Pro: 30, Max: 100, Ultra: 150 };
+  const DEFAULT_PLAN_OFFICIAL_PRICES = {
+    Pro: { No: 249, Yes: 379 },
+    Max: { No: 1199, Yes: 1899 },
+    Ultra: { No: 2299, Yes: 3999 },
   };
 
   const $ = (id) => document.getElementById(id);
@@ -669,6 +678,7 @@
     $('app-view').classList.remove('hidden');
     updatePreviewSlip();
     loadRecords();
+    loadPricing();
     startAutoRefresh();
   }
 
@@ -904,6 +914,204 @@
     `;
   }
 
+  function parsePricingMoney(value) {
+    const raw = String(value ?? '')
+      .replace(/[,，]/g, '')
+      .trim();
+    if (!raw || raw === '—' || raw === '-' || raw === '–') return null;
+    const match = raw.match(/-?\d+(?:\.\d+)?/);
+    if (!match) return null;
+    const num = Number(match[0]);
+    if (!Number.isFinite(num) || num < 0) return null;
+    return Math.round(num * 100) / 100;
+  }
+
+  function headerLooksLikeCommission(header) {
+    const text = String(header || '').toLowerCase();
+    return text.includes('commission') || text.includes('提成') || text.includes('抽成');
+  }
+
+  function headerLooksLikePlan(header) {
+    const text = String(header || '').toLowerCase();
+    return text === 'plan' || text.includes('计划') || text.includes('方案') || text.includes('plan');
+  }
+
+  function headerLooksLikeNoWarrantyPrice(header) {
+    const text = String(header || '').toLowerCase();
+    if (headerLooksLikeCommission(header)) return false;
+    return text.includes('no warranty') || text.includes('without warranty') || text.includes('不退款');
+  }
+
+  function headerLooksLikeYesWarrantyPrice(header) {
+    const text = String(header || '').toLowerCase();
+    if (headerLooksLikeCommission(header) || headerLooksLikeNoWarrantyPrice(header)) return false;
+    return (
+      text.includes('warranty') ||
+      text.includes('包退款') ||
+      text.includes('10-day') ||
+      text.includes('50%')
+    );
+  }
+
+  function extractPlanCatalog(pricing) {
+    const catalog = {};
+    for (const [planName, commission] of Object.entries(DEFAULT_PLAN_COMMISSIONS)) {
+      catalog[planName] = {
+        commission,
+        prices: { ...(DEFAULT_PLAN_OFFICIAL_PRICES[planName] || {}) },
+      };
+    }
+    const sections = pricing && Array.isArray(pricing.sections) ? pricing.sections : [];
+    for (const section of sections) {
+      if (!section || (section.kind && section.kind !== 'table')) continue;
+      const headers = Array.isArray(section.headers) ? section.headers : [];
+      let planIdx = headers.findIndex(headerLooksLikePlan);
+      if (planIdx < 0) planIdx = 0;
+      const commissionIdx = headers.findIndex(headerLooksLikeCommission);
+      const noWarrantyIdx = headers.findIndex(headerLooksLikeNoWarrantyPrice);
+      const yesWarrantyIdx = headers.findIndex(headerLooksLikeYesWarrantyPrice);
+      if (commissionIdx < 0 && noWarrantyIdx < 0 && yesWarrantyIdx < 0) continue;
+      for (const row of section.rows || []) {
+        const planName = String((row && row[planIdx]) || '').trim();
+        if (!planName) continue;
+        if (!catalog[planName]) catalog[planName] = { commission: null, prices: {} };
+        if (commissionIdx >= 0) {
+          const commission = parsePricingMoney(row && row[commissionIdx]);
+          if (commission !== null) catalog[planName].commission = commission;
+        }
+        if (noWarrantyIdx >= 0) {
+          const noPrice = parsePricingMoney(row && row[noWarrantyIdx]);
+          if (noPrice !== null) catalog[planName].prices.No = noPrice;
+        }
+        if (yesWarrantyIdx >= 0) {
+          const yesPrice = parsePricingMoney(row && row[yesWarrantyIdx]);
+          if (yesPrice !== null) catalog[planName].prices.Yes = yesPrice;
+        }
+      }
+    }
+    return catalog;
+  }
+
+  function lookupOfficialCompanyNet(planDetail, warrantyTier) {
+    const catalog = extractPlanCatalog(state.pricing);
+    const entry = catalog[String(planDetail || '').trim()];
+    if (!entry) return null;
+    const tier = warrantyTier === 'Yes' ? 'Yes' : warrantyTier === 'No' ? 'No' : '';
+    if (!tier) return null;
+    const officialPrice = entry.prices ? entry.prices[tier] : null;
+    const commission = entry.commission;
+    if (officialPrice === null || officialPrice === undefined) return null;
+    if (commission === null || commission === undefined) return null;
+    return {
+      planDetail: String(planDetail || '').trim(),
+      warrantyTier: tier,
+      officialPrice,
+      commission,
+      companyReceivedAmount: Math.max(0, Math.round((officialPrice - commission) * 100) / 100),
+    };
+  }
+
+  function formatHelperMoney(amount, currency) {
+    const formatted = formatPrice(amount);
+    if (!currency || currency === 'CNY') return `¥${formatted}`;
+    return `${currency} ${formatted}`;
+  }
+
+  function syncCompanyReceivedField({ force = false } = {}) {
+    const form = $('register-form');
+    const input = $('reg-companyReceivedAmount');
+    const badge = $('reg-company-received-badge');
+    const helper = $('reg-company-received-helper');
+    const recalcBtn = $('reg-recalc-company-received');
+    const zeroBtn = $('reg-company-received-zero');
+    if (!form || !input) return;
+
+    const values = readFormValues(form);
+    const paid = values.paid === '是';
+    if (badge) {
+      badge.textContent = paid ? '必填' : '选填';
+      badge.className = paid ? 'req-badge' : 'opt-badge';
+    }
+    input.disabled = !paid;
+    if (zeroBtn) zeroBtn.disabled = !paid;
+    if (recalcBtn) recalcBtn.disabled = !paid;
+    if (!paid) {
+      input.value = '';
+      input.placeholder = '未支付时无需填写';
+      if (helper) {
+        helper.textContent = '未支付时无需填写公司实收首付。';
+        helper.className = 'field-helper';
+      }
+      if (recalcBtn) recalcBtn.classList.add('hidden');
+      return;
+    }
+
+    input.placeholder = '官方价扣除提成后的公司实收，特殊抵扣可改';
+    const deal = lookupOfficialCompanyNet(values.planDetail, values.warrantyTier);
+    if (force) state.companyReceivedManualOverride = false;
+    if (deal && (force || !state.companyReceivedManualOverride)) {
+      state.applyingAutoCompanyReceived = true;
+      input.value = String(deal.companyReceivedAmount);
+      state.applyingAutoCompanyReceived = false;
+    }
+
+    const receivedRaw = String(input.value ?? '').trim();
+    const received = receivedRaw === '' ? null : Number(receivedRaw);
+    const priceRaw = String(values.price ?? '').trim();
+    const price = priceRaw === '' ? null : Number(priceRaw);
+    const currency = values.currency || 'CNY';
+    const bits = [];
+    let helperClass = 'field-helper';
+
+    if (state.companyReceivedManualOverride) {
+      if (deal) {
+        bits.push(`已手动修改公司实收（定价表标准实收 ${formatHelperMoney(deal.companyReceivedAmount, currency)}）`);
+      } else {
+        bits.push('已手动修改公司实收');
+      }
+      helperClass = 'field-helper is-manual';
+      if (recalcBtn) recalcBtn.classList.remove('hidden');
+    } else if (deal) {
+      bits.push(
+        `已按最新定价表自动计算：官方价 ${formatHelperMoney(deal.officialPrice, currency)} - ${deal.planDetail} 提成 ${formatHelperMoney(deal.commission, currency)} = 公司实收 ${formatHelperMoney(deal.companyReceivedAmount, currency)}（超出官方价的溢价归销售，特殊抵扣可直接修改）`
+      );
+      if (recalcBtn) recalcBtn.classList.add('hidden');
+    } else {
+      bits.push('当前计划暂无定价表官方价，请手动填写公司实收首付（扣抽成后实际到账）。');
+      if (recalcBtn) recalcBtn.classList.add('hidden');
+    }
+
+    if (
+      deal &&
+      price !== null &&
+      Number.isFinite(price) &&
+      price > deal.officialPrice + 0.009
+    ) {
+      const markup = Math.round((price - deal.officialPrice) * 100) / 100;
+      const salesTake = Math.round((deal.commission + markup) * 100) / 100;
+      bits.push(
+        `销售实得：提成 ${formatHelperMoney(deal.commission, currency)} + 溢价 ${formatHelperMoney(markup, currency)} = ${formatHelperMoney(salesTake, currency)}`
+      );
+    }
+
+    if (received !== null && Number.isFinite(received) && price !== null && Number.isFinite(price) && price > 0) {
+      if (received > price + 0.009) {
+        bits.push('公司实收高于客户成交价，请确认是否填错。');
+        helperClass = 'field-helper is-warning';
+      } else if (!state.companyReceivedManualOverride && Math.abs(received - price) < 0.009) {
+        bits.push('无差额，全额到账');
+      } else if (received < price - 0.009 && !deal) {
+        const diff = Math.round((price - received) * 100) / 100;
+        bits.push(`与成交价差额：${formatHelperMoney(diff, currency)}（销售抽成/优惠）`);
+      }
+    }
+
+    if (helper) {
+      helper.textContent = bits.join('\n');
+      helper.className = helperClass;
+    }
+  }
+
   function syncPaymentScreenshotRequirement(prefix, paidValue) {
     const badge = $(`${prefix}-screenshot-badge`);
     if (!badge) return;
@@ -962,6 +1170,11 @@
       startDate: String(fd.get('startDate') ?? '').trim(),
       nextRenewalDate: String(fd.get('nextRenewalDate') ?? '').trim(),
       warrantyTier: String(fd.get('warrantyTier') ?? '').trim(),
+      companyReceivedAmount: String(
+        (formEl.querySelector('[name="companyReceivedAmount"]') || {}).value ??
+          fd.get('companyReceivedAmount') ??
+          ''
+      ).trim(),
     };
   }
 
@@ -986,11 +1199,21 @@
       }
     }
     if (values.price === '') {
-      errors.price = '请填写方案价格（不确定先填 0）';
+      errors.price = '请填写客户成交价（不确定先填 0）';
     } else {
       const num = Number(values.price);
       if (!Number.isFinite(num) || num < 0) {
-        errors.price = '方案价格需为大于或等于 0 的数字';
+        errors.price = '客户成交价需为大于或等于 0 的数字';
+      }
+    }
+    if (screenshotContext.requireCompanyReceivedAmount && values.paid === '是') {
+      if (values.companyReceivedAmount === '') {
+        errors.companyReceivedAmount = '已支付时，请填写公司实收首付（扣抽成后实际到账，可为 0）';
+      } else {
+        const companyReceived = Number(values.companyReceivedAmount);
+        if (!Number.isFinite(companyReceived) || companyReceived < 0) {
+          errors.companyReceivedAmount = '公司实收首付需为大于或等于 0 的数字';
+        }
       }
     }
     if (!values.currency) {
@@ -1092,6 +1315,15 @@
     const cur = v.currency || 'CNY';
     const priceText = v.price === '' ? '未填写' : v.price === '0' ? '0（待定）' : formatPrice(v.price);
     $('preview-price').textContent = `${cur} ${priceText}`;
+    const companyReceivedRow = $('preview-company-received-row');
+    if (companyReceivedRow) {
+      if (v.paid === '是' && v.companyReceivedAmount !== '') {
+        companyReceivedRow.classList.remove('hidden');
+        $('preview-company-received').textContent = `${cur} ${formatPrice(v.companyReceivedAmount)}`;
+      } else {
+        companyReceivedRow.classList.add('hidden');
+      }
+    }
 
     const paidEl = $('preview-paid');
     paidEl.textContent = v.paid === '是' ? '已支付' : '未支付';
@@ -1171,6 +1403,8 @@
     renderPlanDetailControl('reg', 'Claude', 'Pro');
     syncDeliveryExtraVisibility('reg', '否');
     syncPaymentScreenshotRequirement('reg', '否');
+    state.companyReceivedManualOverride = false;
+    syncCompanyReceivedField();
     clearPendingScreenshot('reg');
     renderFormErrors(form, 'data-error-for', {});
     updatePreviewSlip();
@@ -1183,6 +1417,7 @@
     const clientErrors = validateClientPayload(values, {
       pending: state.pendingScreenshots.reg,
       existingUrl: '',
+      requireCompanyReceivedAmount: true,
     });
     renderFormErrors(form, 'data-error-for', clientErrors);
     if (Object.keys(clientErrors).length > 0) {
@@ -1198,6 +1433,9 @@
         body: JSON.stringify({
           ...attachPendingScreenshot(values, 'reg'),
           price: Number(values.price),
+          ...(values.paid === '是'
+            ? { companyReceivedAmount: Number(values.companyReceivedAmount) }
+            : {}),
         }),
       });
       state.records.push(data.record);
@@ -1575,9 +1813,10 @@
     if (!summary) return '';
     const bits = [];
     if (summary.hasRefund) bits.push('<span class="tx-badge">有退款</span>');
-    const price = Number(record.price) || 0;
-    if (summary.transactionCount > 1 || Math.abs((summary.netReceived || 0) - price) > 0.009) {
-      bits.push(`<span class="tx-net-hint">净额 ${escapeHtml(formatPrice(summary.netReceived))}</span>`);
+    if (record.paid === '是') {
+      bits.push(
+        `<span class="tx-net-hint">公司实收 ${escapeHtml(formatPrice(summary.netReceived))}</span>`
+      );
     }
     return bits.join('');
   }
@@ -1623,6 +1862,10 @@
     const showFields = canSync && $('tx-sync-parent') && $('tx-sync-parent').checked;
     if ($('tx-sync-fields')) $('tx-sync-fields').classList.toggle('hidden', !showFields);
     if ($('tx-sync-plan-group')) $('tx-sync-plan-group').classList.toggle('hidden', type !== 'Upgrade');
+    if ($('tx-notes')) {
+      $('tx-notes').placeholder =
+        type === 'Initial' ? '例如 旧订单补录公司实收首付' : '例如 Mid-cycle upgrade Max -> Ultra';
+    }
   }
 
   function hasRealInitialTransaction(timeline) {
@@ -1658,11 +1901,13 @@
         const amountText = `${isRefund ? '-' : '+'}${formatTxMoney(tx.amount, tx.currency || currency)}`;
         const shotHtml = renderTxShotChips(tx);
         const baselineNote =
-          tx.synthetic && !String(tx.notes || '').includes('尚未写入 Transactions')
-            ? '<span class="cell-muted">基线（尚未写入 Transactions）</span>'
+          tx.synthetic &&
+          !String(tx.notes || '').includes('尚未写入 Transactions') &&
+          !String(tx.notes || '').includes('尚未写入公司实收流水')
+            ? '<span class="cell-muted">尚未写入公司实收流水，暂按订单成交价显示</span>'
             : '';
         const baselineHint = tx.synthetic
-          ? '<p class="tx-baseline-hint">这是旧订单的原始收款，尚未写入流水。点「补传首付截图」会写入一笔首付，不会重复记账。</p>'
+          ? '<p class="tx-baseline-hint">点「补传首付截图」会切换到「补录首付（仅旧订单）」并定位到公司实收金额，请按公司实际到账填写。</p>'
           : '';
         const appendBtn = tx.synthetic
           ? ''
@@ -1821,6 +2066,27 @@
       showToast(err.message || '保存失败', 'error');
     } finally {
       btn.disabled = false;
+    }
+  }
+
+  function prepareLegacyInitialBackfill() {
+    const record = state.records.find((r) => r.id === state.txOrderId);
+    if (!record) return;
+    syncInitialBackfillChip(state.txTimeline, record);
+    const initial = document.querySelector('#tx-form input[name="txType"][value="Initial"]');
+    if (initial) {
+      initial.checked = true;
+      syncTxFormForType();
+    }
+    const baseline = (state.txTimeline || []).find((tx) => tx && tx.synthetic);
+    if ($('tx-plan')) {
+      $('tx-plan').value = (baseline && baseline.plan) || record.planDetail || record.plan || '';
+    }
+    const amountInput = $('tx-amount');
+    if (amountInput) {
+      amountInput.placeholder = '填公司实际到账金额';
+      amountInput.focus();
+      amountInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
   }
 
@@ -2026,8 +2292,8 @@
         const soon = isUpcomingRenewal(r);
         const priceText =
           Number(r.price) === 0
-            ? `${escapeHtml(r.currency)} 0（待定）`
-            : `${escapeHtml(r.currency)} ${escapeHtml(formatPrice(r.price))}`;
+            ? `成交价 ${escapeHtml(r.currency)} 0（待定）`
+            : `成交价 ${escapeHtml(r.currency)} ${escapeHtml(formatPrice(r.price))}`;
         const dateText = r.startDate === '0' ? '0（待定）' : escapeHtml(r.startDate);
         const renewalText =
           !r.nextRenewalDate || r.nextRenewalDate === '0'
@@ -2286,6 +2552,7 @@
       const data = await apiRequest('/api/pricing');
       state.pricing = data;
       renderPricing(data);
+      syncCompanyReceivedField();
       if (data && data.source === 'local-preview') {
         setPricingStatus(
           '当前为本地预览。连接 Google Sheet 并重新部署 Apps Script 后，将显示 Pricing 标签页的实时官方定价。',
@@ -2394,8 +2661,19 @@
     renderPlanDetailControl('reg', 'Claude', 'Pro');
     syncDeliveryExtraVisibility('reg', '否');
     syncPaymentScreenshotRequirement('reg', '否');
+    syncCompanyReceivedField();
     regForm.addEventListener('submit', handleRegisterSubmit);
-    regForm.addEventListener('input', updatePreviewSlip);
+    regForm.addEventListener('input', (e) => {
+      if (e.target && e.target.name === 'companyReceivedAmount' && !state.applyingAutoCompanyReceived) {
+        state.companyReceivedManualOverride = true;
+      }
+      if (e.target && (e.target.name === 'price' || e.target.name === 'currency')) {
+        syncCompanyReceivedField();
+      } else if (e.target && e.target.name === 'companyReceivedAmount') {
+        syncCompanyReceivedField();
+      }
+      updatePreviewSlip();
+    });
     regForm.addEventListener('change', (e) => {
       if (e.target && e.target.name === 'plan') {
         renderPlanDetailControl('reg', e.target.value, '');
@@ -2405,10 +2683,27 @@
       }
       if (e.target && e.target.name === 'paid') {
         syncPaymentScreenshotRequirement('reg', e.target.value);
-        if (e.target.value !== '是') clearScreenshotFieldError('reg');
+        if (e.target.value !== '是') {
+          clearScreenshotFieldError('reg');
+          state.companyReceivedManualOverride = false;
+        }
+        syncCompanyReceivedField();
+      }
+      if (
+        e.target &&
+        (e.target.name === 'plan' || e.target.name === 'planDetail' || e.target.name === 'warrantyTier')
+      ) {
+        syncCompanyReceivedField();
       }
       updatePreviewSlip();
     });
+    const recalcCompanyReceivedBtn = $('reg-recalc-company-received');
+    if (recalcCompanyReceivedBtn) {
+      recalcCompanyReceivedBtn.addEventListener('click', () => {
+        syncCompanyReceivedField({ force: true });
+        updatePreviewSlip();
+      });
+    }
     $('reset-register-btn').addEventListener('click', () => {
       resetRegisterForm('CNY');
       showToast('表单已清空', 'info');
@@ -2713,7 +3008,7 @@
         }
         const backfillBtn = e.target.closest('[data-backfill-initial]');
         if (backfillBtn) {
-          $('tx-baseline-screenshot').click();
+          prepareLegacyInitialBackfill();
         }
       });
     }

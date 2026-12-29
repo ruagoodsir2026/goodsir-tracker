@@ -1,5 +1,5 @@
 /**
- * GoodSir Tracker — Google Apps Script Serverless Backend (v15 · Delivery Email screenshot folders)
+ * GoodSir Tracker — Google Apps Script Serverless Backend (v16 · Customer sale price vs company net received)
  *
  * 零硬编码密码、零硬编码密钥！
  * 所有敏感配置均保存在 Apps Script 的「项目设置 → 脚本属性（Script Properties）」中：
@@ -325,6 +325,13 @@ function doPost(e) {
           updatedAt: now,
           updatedBy: actor,
         };
+        if (
+          validated.data.companyReceivedAmount !== undefined &&
+          validated.data.companyReceivedAmount !== null &&
+          validated.data.companyReceivedAmount !== ''
+        ) {
+          record.companyReceivedAmount = validated.data.companyReceivedAmount;
+        }
         createRecordRow(record);
         maybeLogInitialTransaction(record, actor);
         return jsonResponse({
@@ -774,13 +781,29 @@ function validateRecordInput(payload, existingPaymentScreenshotOrOptions) {
   let price = 0;
   const rawPrice = payload ? payload.price : '';
   if (rawPrice === '' || rawPrice === null || rawPrice === undefined) {
-    errors.price = '请填写方案价格（不确定先填 0）';
+    errors.price = '请填写客户成交价（不确定先填 0）';
   } else {
     const parsed = Number(rawPrice);
     if (!isFinite(parsed) || parsed < 0) {
-      errors.price = '方案价格需为大于或等于 0 的数字';
+      errors.price = '客户成交价需为大于或等于 0 的数字';
     } else {
       price = Math.round(parsed * 100) / 100;
+    }
+  }
+
+  const rawCompanyReceived = payload ? payload.companyReceivedAmount : '';
+  const companyReceivedAmountProvided = !(
+    rawCompanyReceived === '' ||
+    rawCompanyReceived === null ||
+    rawCompanyReceived === undefined
+  );
+  let companyReceivedAmount;
+  if (companyReceivedAmountProvided) {
+    const parsedCompanyReceived = Number(rawCompanyReceived);
+    if (!isFinite(parsedCompanyReceived) || parsedCompanyReceived < 0) {
+      errors.companyReceivedAmount = '公司实收首付需为大于或等于 0 的数字';
+    } else {
+      companyReceivedAmount = Math.round(parsedCompanyReceived * 100) / 100;
     }
   }
 
@@ -886,7 +909,7 @@ function validateRecordInput(payload, existingPaymentScreenshotOrOptions) {
     return { ok: false, errors: errors, message: errors[keys[0]] };
   }
 
-  return {
+  const result = {
     ok: true,
     data: {
       name: name,
@@ -911,6 +934,10 @@ function validateRecordInput(payload, existingPaymentScreenshotOrOptions) {
       paymentScreenshotFileName: paymentScreenshotFileName,
     },
   };
+  if (companyReceivedAmountProvided && companyReceivedAmount !== undefined) {
+    result.data.companyReceivedAmount = companyReceivedAmount;
+  }
+  return result;
 }
 
 function normalizeWarrantyTier(value) {
@@ -2029,7 +2056,7 @@ function buildBaselineInitial(record) {
     transactionDate: recordDateToIso(record),
     screenshotUrl: record.paymentScreenshot || '',
     screenshotUrls: parseScreenshotUrls(record.paymentScreenshot || ''),
-    notes: '订单原始收款（尚未写入 Transactions）',
+    notes: '尚未写入公司实收流水，暂按订单成交价显示',
     operator: '',
     createdAt: record.createdAt || '',
     synthetic: true,
@@ -2271,6 +2298,18 @@ function writeTransactionRow(sheet, rowIndex, tx) {
   range.setValues([transactionToRow(tx)]);
 }
 
+function isOmittedMoney(value) {
+  return value === undefined || value === null || value === '';
+}
+
+function resolveInitialCompanyAmount(record, companyReceivedAmount) {
+  if (!isOmittedMoney(companyReceivedAmount)) return roundMoney(companyReceivedAmount);
+  if (record && !isOmittedMoney(record.companyReceivedAmount)) {
+    return roundMoney(record.companyReceivedAmount);
+  }
+  return roundMoney((record && record.price) || 0);
+}
+
 function maybeLogInitialTransaction(record, actor) {
   if (!record || record.paid !== '是') return null;
   const existing = listTransactions(record.id);
@@ -2282,7 +2321,7 @@ function maybeLogInitialTransaction(record, actor) {
     deliveryEmail: record.deliveryEmail || '',
     type: 'Initial',
     plan: record.planDetail || record.plan || '',
-    amount: roundMoney(record.price || 0),
+    amount: resolveInitialCompanyAmount(record, record.companyReceivedAmount),
     currency: record.currency || 'CNY',
     transactionDate: recordDateToIso(record),
     screenshotUrl: record.paymentScreenshot || '',

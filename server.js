@@ -143,12 +143,12 @@ function createApp(options = {}) {
     return typeof store.listTransactions === 'function' && typeof store.addTransaction === 'function';
   }
 
-  async function maybeLogInitialTransaction(record, actor) {
+  async function maybeLogInitialTransaction(record, actor, companyReceivedAmount) {
     if (usesAppsScriptUploads || !storeSupportsTransactions()) return null;
     if (!record || record.paid !== '是') return null;
     const existing = await store.listTransactions({ orderId: record.id });
     if (hasInitialTransaction(existing, record.id)) return null;
-    const initial = buildInitialTransactionFromRecord(record, { actor });
+    const initial = buildInitialTransactionFromRecord(record, { actor, companyReceivedAmount });
     if (!initial) return null;
     return store.addTransaction(initial);
   }
@@ -384,7 +384,7 @@ function createApp(options = {}) {
             );
           }
           const created = await store.create(payload, { actor: session.username });
-          await maybeLogInitialTransaction(created, session.username);
+          await maybeLogInitialTransaction(created, session.username, payload.companyReceivedAmount);
           return sendJson(res, 201, {
             ok: true,
             record: created,
@@ -432,7 +432,7 @@ function createApp(options = {}) {
                 message: '未找到该条记录。',
               });
             }
-            await maybeLogInitialTransaction(updated, session.username);
+            await maybeLogInitialTransaction(updated, session.username, payload.companyReceivedAmount);
             return sendJson(res, 200, {
               ok: true,
               record: updated,

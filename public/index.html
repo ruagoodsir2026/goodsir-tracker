@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Noto+Serif+SC:wght@500;700;900&family=Playfair+Display:ital,wght@0,600;0,800;1,600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./css/style.css?v=18" />
+  <link rel="stylesheet" href="./css/style.css?v=19" />
 </head>
 <body>
   <!-- Toast Notifications -->
@@ -362,7 +362,7 @@
               <div class="field-group">
                 <div class="label-with-action">
                   <label for="reg-price">
-                    方案价格 <span class="req-badge">必填</span>
+                    客户成交价（含销售抽成） <span class="req-badge">必填</span>
                   </label>
                   <button type="button" class="mini-helper-btn" data-set-target="reg-price" data-set-value="0">
                     填 0
@@ -375,7 +375,7 @@
                   min="0"
                   step="any"
                   inputmode="decimal"
-                  placeholder="输入数字，不确定先填 0"
+                  placeholder="销售报给客户的成交价，不确定先填 0"
                   required
                 />
                 <span class="field-error" data-error-for="price"></span>
@@ -405,6 +405,35 @@
                   </div>
                 </div>
                 <span class="field-error" data-error-for="currency"></span>
+              </div>
+
+              <div class="field-group field-span-2" id="reg-company-received-group">
+                <div class="label-with-action">
+                  <label for="reg-companyReceivedAmount">
+                    公司实收首付（扣抽成后实际到账）
+                    <span class="opt-badge" id="reg-company-received-badge">选填</span>
+                  </label>
+                  <div class="helper-btn-row">
+                    <button type="button" class="mini-helper-btn hidden" id="reg-recalc-company-received">
+                      按定价重算
+                    </button>
+                    <button type="button" class="mini-helper-btn" data-set-target="reg-companyReceivedAmount" data-set-value="0" id="reg-company-received-zero">
+                      填 0
+                    </button>
+                  </div>
+                </div>
+                <input
+                  id="reg-companyReceivedAmount"
+                  name="companyReceivedAmount"
+                  type="number"
+                  min="0"
+                  step="any"
+                  inputmode="decimal"
+                  placeholder="未支付时无需填写"
+                  disabled
+                />
+                <p class="field-helper" id="reg-company-received-helper">未支付时无需填写公司实收首付。</p>
+                <span class="field-error" data-error-for="companyReceivedAmount"></span>
               </div>
             </div>
 
@@ -593,8 +622,13 @@
                 <div class="slip-contact" id="preview-contact">微信：— · 电话：—</div>
 
                 <div class="slip-price-box">
-                  <span class="slip-price-label">方案价格</span>
+                  <span class="slip-price-label">客户成交价</span>
                   <span class="slip-price-val" id="preview-price">CNY 0</span>
+                </div>
+
+                <div class="slip-meta-row hidden" id="preview-company-received-row">
+                  <span>公司实收首付</span>
+                  <strong id="preview-company-received">—</strong>
                 </div>
 
                 <div class="slip-stamps">
@@ -730,7 +764,7 @@
               <option value="phone">电话</option>
               <option value="plan">购买方案</option>
               <option value="planDetail">具体计划</option>
-              <option value="price">方案价格</option>
+              <option value="price">成交价</option>
               <option value="currency">币种</option>
               <option value="paid">是否支付</option>
               <option value="delivered">是否交付</option>
@@ -805,7 +839,7 @@
                   </th>
                   <th class="col-num">
                     <button type="button" class="sort-btn" data-sort-field="price">
-                      <span>方案价格</span><span class="sort-arrow">⇅</span>
+                      <span>成交价</span><span class="sort-arrow">⇅</span>
                     </button>
                   </th>
                   <th>
@@ -941,15 +975,15 @@
           <div id="edit-tx-summary" class="tx-inline-summary hidden">
             <div class="tx-summary-bar">
               <div class="tx-summary-item">
-                <span>累计收款</span>
+                <span>公司累计实收</span>
                 <strong id="edit-tx-paid">0</strong>
               </div>
               <div class="tx-summary-item">
-                <span>累计退款</span>
+                <span>公司累计实退</span>
                 <strong id="edit-tx-refunded">0</strong>
               </div>
               <div class="tx-summary-item">
-                <span>实收净额</span>
+                <span>公司实收净额</span>
                 <strong id="edit-tx-net">0</strong>
               </div>
             </div>
@@ -1024,7 +1058,7 @@
 
             <div class="field-group">
               <div class="label-with-action">
-                <label for="edit-price">方案价格 <span class="req-badge">必填</span></label>
+                <label for="edit-price">客户成交价（含销售抽成） <span class="req-badge">必填</span></label>
                 <button type="button" class="mini-helper-btn" data-set-target="edit-price" data-set-value="0">填 0</button>
               </div>
               <input id="edit-price" name="price" type="number" min="0" step="any" inputmode="decimal" required />
@@ -1183,15 +1217,15 @@
       <div class="modal-body">
         <div class="tx-summary-bar" id="tx-summary-bar">
           <div class="tx-summary-item">
-            <span>累计收款</span>
+            <span>公司累计实收</span>
             <strong id="tx-total-paid">0</strong>
           </div>
           <div class="tx-summary-item">
-            <span>累计退款</span>
+            <span>公司累计实退</span>
             <strong id="tx-total-refunded">0</strong>
           </div>
           <div class="tx-summary-item tx-summary-net">
-            <span>实收净额</span>
+            <span>公司实收净额</span>
             <strong id="tx-net-received">0</strong>
           </div>
         </div>
@@ -1230,8 +1264,9 @@
 
           <div class="form-grid">
             <div class="field-group">
-              <label for="tx-amount">金额（正数） <span class="req-badge">必填</span></label>
+              <label for="tx-amount">公司实收/实退金额（正数） <span class="req-badge">必填</span></label>
               <input id="tx-amount" name="amount" type="number" min="0" step="any" inputmode="decimal" placeholder="退款也请填正数" required />
+              <p class="field-helper">填公司实际到账或实际退出的金额（扣掉销售抽成），非客户标价。</p>
               <span class="field-error" data-tx-error-for="amount"></span>
             </div>
             <div class="field-group">
@@ -1452,7 +1487,7 @@
     </div>
   </div>
 
-  <script src="./js/config.js?v=18" defer></script>
-  <script src="./js/app.js?v=18" defer></script>
+  <script src="./js/config.js?v=19" defer></script>
+  <script src="./js/app.js?v=19" defer></script>
 </body>
 </html>

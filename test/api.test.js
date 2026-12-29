@@ -331,6 +331,24 @@ test('Paid orders require a payment screenshot unless an existing URL is kept', 
   });
   assert.equal(unpaidWithoutShot.ok, true);
   assert.equal(unpaidWithoutShot.data.paymentScreenshot, '');
+
+  const paidEditWithoutShot = validateRecordInput(
+    {
+      name: '已支付客户',
+      email: 'paid@example.com',
+      plan: 'Claude',
+      planDetail: 'Pro',
+      price: 10,
+      currency: 'CNY',
+      paid: '是',
+      delivered: '否',
+      startDate: '0',
+      nextRenewalDate: '0',
+      warrantyTier: 'No',
+    },
+    { requirePaymentScreenshot: false }
+  );
+  assert.equal(paidEditWithoutShot.ok, true);
 });
 
 test('Apps Script source writes AA:AB and never writes GoodSirRecords columns T:Z', () => {
@@ -346,6 +364,7 @@ test('Apps Script source writes AA:AB and never writes GoodSirRecords columns T:
   assert.match(src, /GoodSir Payment Screenshots/);
   assert.match(src, /已支付订单必须上传收款截图/);
   assert.match(src, /existingPaymentScreenshot/);
+  assert.match(src, /requirePaymentScreenshot: false/);
   assert.match(src, /deliveryEmailFolderName/);
   assert.match(src, /unassigned/);
   assert.match(src, /https:\/\/www\.googleapis\.com\/auth\/spreadsheets/);
@@ -913,7 +932,7 @@ test('Warranty Tier and payment screenshot upload persist, and edits without a n
   }
 });
 
-test('Paid orders require a payment screenshot on create and edit', async () => {
+test('Paid orders require a payment screenshot on create, but edits can save without uploading again', async () => {
   const { dir, file } = createTempDbPath();
   const screenshotDir = path.join(dir, 'screenshots');
   const { server } = createApp({
@@ -1021,9 +1040,10 @@ test('Paid orders require a payment screenshot on create and edit', async () => 
         }),
       }
     );
-    assert.equal(unpaidToPaidWithoutShot.status, 400);
+    assert.equal(unpaidToPaidWithoutShot.status, 200);
     const unpaidToPaidBody = await unpaidToPaidWithoutShot.json();
-    assert.equal(unpaidToPaidBody.errors.paymentScreenshot, '已支付订单必须上传收款截图');
+    assert.equal(unpaidToPaidBody.record.paid, '是');
+    assert.equal(unpaidToPaidBody.record.paymentScreenshot, '');
   } finally {
     await new Promise((resolve) => server.close(resolve));
     fs.rmSync(dir, { recursive: true, force: true });

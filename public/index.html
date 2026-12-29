@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Noto+Serif+SC:wght@500;700;900&family=Playfair+Display:ital,wght@0,600;0,800;1,600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./css/style.css?v=17" />
+  <link rel="stylesheet" href="./css/style.css?v=18" />
 </head>
 <body>
   <!-- Toast Notifications -->
@@ -478,7 +478,7 @@
                       </button>
                     </div>
                   </div>
-                  <p class="screenshot-hint">支持 PNG / JPG / WebP，选择后可先预览，提交时自动压缩上传。</p>
+                  <p class="screenshot-hint">新订单在此上传首付截图。之后的升级、续费、退款请到「收支流水」记录，不要在编辑页重复上传。</p>
                 </div>
                 <span class="field-error" data-error-for="paymentScreenshot"></span>
               </div>
@@ -1083,28 +1083,20 @@
             </div>
 
             <div class="field-group field-span-2">
-              <label for="edit-screenshot">
-                收款截图上传 <span class="opt-badge" id="edit-screenshot-badge">选填</span>
-              </label>
-              <div class="screenshot-uploader" data-screenshot-prefix="edit">
-                <input
-                  id="edit-screenshot"
-                  class="screenshot-file-input"
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                />
-                <div class="screenshot-preview-box hidden" id="edit-screenshot-preview-box">
-                  <img id="edit-screenshot-preview" alt="收款截图预览" />
-                  <div class="screenshot-preview-actions">
-                    <a id="edit-screenshot-link" class="screenshot-link hidden" href="#" target="_blank" rel="noopener noreferrer">查看已保存截图</a>
-                    <button type="button" class="btn btn-outline btn-xs" data-clear-screenshot="edit">
-                      移除新选截图
-                    </button>
-                  </div>
+              <label>收款截图</label>
+              <div class="edit-payment-shot-box" id="edit-payment-shot-box">
+                <p class="screenshot-hint" id="edit-payment-shot-hint">
+                  收款、退款与截图请到收支流水中管理，避免重复上传或重复记账。
+                </p>
+                <div class="edit-payment-shot-actions">
+                  <button type="button" class="screenshot-thumb-btn hidden" id="edit-view-screenshot-btn">
+                    查看已保存截图
+                  </button>
+                  <button type="button" class="btn btn-outline btn-sm" id="edit-goto-tx-btn">
+                    前往收支流水管理收款 / 退款与截图
+                  </button>
                 </div>
-                <p class="screenshot-hint">不选择新图片时，将保留原来的收款截图。</p>
               </div>
-              <span class="field-error" data-edit-error-for="paymentScreenshot"></span>
             </div>
 
             <!-- Conditional Delivery Fields in Edit Modal -->
@@ -1228,9 +1220,9 @@
                 <input type="radio" name="txType" value="Refund" />
                 <span>退款</span>
               </label>
-              <label class="toggle-chip">
+              <label class="toggle-chip hidden" id="tx-type-initial-chip">
                 <input type="radio" name="txType" value="Initial" />
-                <span>首付补录</span>
+                <span>补录首付（仅旧订单）</span>
               </label>
             </div>
             <span class="field-error" data-tx-error-for="type"></span>
@@ -1282,6 +1274,7 @@
                 <p class="screenshot-hint">可一次选择或拖入多张聊天/转账截图。每张都会单独保存，不会覆盖订单原来的收款截图。</p>
               </div>
               <input id="tx-append-screenshot" class="hidden" type="file" multiple accept="image/*" />
+              <input id="tx-baseline-screenshot" class="hidden" type="file" multiple accept="image/*" />
               <span class="field-error" data-tx-error-for="screenshotUrl"></span>
             </div>
           </div>
@@ -1459,7 +1452,7 @@
     </div>
   </div>
 
-  <script src="./js/config.js?v=17" defer></script>
-  <script src="./js/app.js?v=17" defer></script>
+  <script src="./js/config.js?v=18" defer></script>
+  <script src="./js/app.js?v=18" defer></script>
 </body>
 </html>

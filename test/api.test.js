@@ -30,6 +30,7 @@ const {
   isSafeScreenshotRelativePath,
   screenshotRelativePathFromUrl,
 } = require('../lib/screenshots');
+const { parsePricingSheetValues, buildLocalPreviewPricing } = require('../lib/pricing');
 
 const TINY_PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
@@ -349,6 +350,10 @@ test('Apps Script source writes AA:AB and never writes GoodSirRecords columns T:
   assert.match(src, /DriveApp\.Access\.PRIVATE, DriveApp\.Permission\.NONE/);
   assert.doesNotMatch(src, /setTrashed/);
   assert.doesNotMatch(src, /\.removeFile\(/);
+  assert.match(src, /action === 'getPricing'/);
+  assert.match(src, /PRICING_SHEET_NAME = 'Pricing'/);
+  assert.match(src, /getDisplayValues\(\)/);
+  assert.doesNotMatch(src, /Company MSRP/);
 });
 
 test('Screenshot folder names, billing month, and nested paths are sanitized', () => {
@@ -635,6 +640,15 @@ test('AppsScriptStore handles CRUD and 409 conflict cleanly with 17-column field
     }
     if (body.action === 'createRecord') payload = { ok: true, record: body.record };
     if (body.action === 'deleteRecord') payload = { ok: true, deleted: true };
+    if (body.action === 'getPricing') {
+      payload = {
+        ok: true,
+        source: 'sheets',
+        sheetName: 'Pricing',
+        title: 'GoodSir Official Sales Pricing',
+        sections: [{ title: '1. Claude', kind: 'table', headers: ['Plan'], rows: [['Pro']], terms: [] }],
+      };
+    }
 
     return {
       ok: true,
@@ -655,6 +669,10 @@ test('AppsScriptStore handles CRUD and 409 conflict cleanly with 17-column field
   assert.equal(list[0].deliveryEmail, 'a@test.com');
   assert.equal(list[0].accountStatus, 'ON');
   assert.equal(list[0].nextRenewalDate, '12/12/2026');
+
+  const pricing = await store.getPricing();
+  assert.equal(pricing.sheetName, 'Pricing');
+  assert.equal(pricing.sections[0].rows[0][0], 'Pro');
 });
 
 test('Warranty Tier and payment screenshot upload persist, and edits without a new image keep the URL', async () => {
@@ -939,5 +957,106 @@ test('AuthManager fails closed when no admin accounts are configured (no default
   } finally {
     await new Promise((resolve) => server.close(resolve));
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Pricing sheet parser reads title, subtitle, tables, terms, and extra rows dynamically', () => {
+  const parsed = parsePricingSheetValues([
+    ['GoodSir Official Sales Pricing (Effective 2026-12-29)', '', ''],
+    ['Currency: CNY (¥) | Refund Policy: 10-day 50% warranty', '', ''],
+    ['', '', ''],
+    ['1. Claude Monthly Subscriptions (CNY)', '', ''],
+    ['Plan', 'No Warranty (CNY)', 'Notes'],
+    ['Pro', '100', 'Sales copy'],
+    ['Max', '200', 'Sales copy'],
+    ['Ultra', '300', 'Added later'],
+    ['', '', ''],
+    ['2. Ultra Dedicated Philippines Mac mini Hosting (Min 6 Months)', '', ''],
+    ['Machine Tier', 'Spec', 'Min Term'],
+    ['Standard', 'M-series', '6 months'],
+    ['', '', ''],
+    ['3. Dedicated Mac mini Rental Terms', '', ''],
+    ['Minimum term', 'Six months', ''],
+    ['Early exit', 'Fee applies under 6 months', ''],
+  ]);
+
+  assert.equal(parsed.title, 'GoodSir Official Sales Pricing (Effective 2026-12-29)');
+  assert.match(parsed.subtitle, /Currency: CNY/);
+  assert.equal(parsed.sections.length, 3);
+  assert.equal(parsed.sections[0].kind, 'table');
+  assert.deepEqual(parsed.sections[0].headers, ['Plan', 'No Warranty (CNY)', 'Notes']);
+  assert.equal(parsed.sections[0].rows.length, 3);
+  assert.equal(parsed.sections[0].rows[2][0], 'Ultra');
+  assert.equal(parsed.sections[1].rows[0][0], 'Standard');
+  assert.equal(parsed.sections[2].kind, 'terms');
+  assert.equal(parsed.sections[2].terms[0].term, 'Minimum term');
+  assert.equal(parsed.sections[2].terms[1].details, 'Fee applies under 6 months');
+
+  const preview = buildLocalPreviewPricing();
+  assert.equal(preview.ok, true);
+  assert.equal(preview.source, 'local-preview');
+  assert.ok(preview.sections.length >= 3);
+});
+
+test('GET /api/pricing requires login and returns parsed local preview pricing', async () => {
+  const { dir, file } = createTempDbPath();
+  const { server } = createApp({
+    adminAccounts: 'sir1:pass111',
+    sessionSecret: 'unit-test-secret',
+    storeOptions: {
+      storageMode: 'local',
+      localFilePath: file,
+      seedDemo: false,
+    },
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const unauth = await fetch(`${baseUrl}/api/pricing`);
+    assert.equal(unauth.status, 401);
+
+    const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'sir1', password: 'pass111' }),
+    });
+    const cookie = loginRes.headers.get('set-cookie')?.split(';')[0] || '';
+
+    const pricingRes = await fetch(`${baseUrl}/api/pricing`, {
+      headers: { Cookie: cookie },
+    });
+    assert.equal(pricingRes.status, 200);
+    const body = await pricingRes.json();
+    assert.equal(body.ok, true);
+    assert.equal(body.source, 'local-preview');
+    assert.equal(body.sheetName, 'Pricing');
+    assert.ok(Array.isArray(body.sections));
+    assert.equal(body.sections[0].kind, 'table');
+    assert.ok(body.sections[0].headers.includes('Plan'));
+    assert.equal(body.sections[2].kind, 'terms');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Frontend and Code.gs never mention Company MSRP', () => {
+  const files = [
+    'google-apps-script/Code.gs',
+    'public/js/app.js',
+    'public/index.html',
+    'server.js',
+    'lib/pricing.js',
+    'lib/appsScriptStore.js',
+    'lib/googleSheetsStore.js',
+    'lib/localStore.js',
+  ];
+  for (const rel of files) {
+    const src = fs.readFileSync(path.join(__dirname, '..', rel), 'utf8');
+    assert.doesNotMatch(src, /Company MSRP/);
+    assert.doesNotMatch(src, /MSRP/);
   }
 });

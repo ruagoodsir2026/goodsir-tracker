@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Noto+Serif+SC:wght@500;700;900&family=Playfair+Display:ital,wght@0,600;0,800;1,600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./css/style.css?v=13" />
+  <link rel="stylesheet" href="./css/style.css?v=14" />
 </head>
 <body>
   <!-- Toast Notifications -->
@@ -163,9 +163,27 @@
             <span class="menu-label">查看所有用户</span>
             <span id="records-count-badge" class="menu-count">0</span>
           </button>
+          <button
+            type="button"
+            class="menu-btn menu-btn-pricing"
+            id="menu-pricing"
+            title="查看官方销售定价"
+          >
+            <span class="menu-icon">💴</span>
+            <span class="menu-label">Pricing</span>
+          </button>
         </nav>
 
         <div class="nav-actions">
+          <button
+            type="button"
+            id="pricing-nav-btn"
+            class="pricing-nav-btn"
+            title="查看官方销售定价"
+          >
+            Pricing
+          </button>
+
           <button
             type="button"
             id="storage-status-btn"
@@ -1181,7 +1199,7 @@
           <h4>安全连接与更新说明：</h4>
           <ol>
             <li>管理员账号密码仅保存在你的 Google Sheet → <strong>Apps Script → 项目设置 → 脚本属性</strong>（<code>ADMIN_ACCOUNTS</code>），绝不写入代码仓库。</li>
-            <li>当前前端版本：<code>v12</code>，打开 App 会自动检查更新；若仍显示旧缓存，点下方按钮一键清除并重载。</li>
+            <li>当前前端版本：<code>v14</code>，打开 App 会自动检查更新；若仍显示旧缓存，点下方按钮一键清除并重载。</li>
           </ol>
         </div>
       </div>
@@ -1270,7 +1288,28 @@
     </div>
   </div>
 
-  <script src="./js/config.js?v=13" defer></script>
-  <script src="./js/app.js?v=13" defer></script>
+  <!-- ==================== PRICING MODAL ==================== -->
+  <div id="pricing-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="pricing-modal-title">
+    <div class="modal-dialog modal-xl">
+      <div class="modal-header">
+        <div>
+          <h3 id="pricing-modal-title">Official Sales Pricing</h3>
+          <p id="pricing-modal-subtitle" class="pricing-modal-kicker">读取 Google Sheet 的 Pricing 标签页</p>
+        </div>
+        <button type="button" class="modal-close-btn" data-close-modal="pricing-modal" aria-label="关闭">✕</button>
+      </div>
+      <div class="modal-body pricing-modal-body">
+        <div id="pricing-status" class="pricing-status hidden" role="status"></div>
+        <div id="pricing-content" class="pricing-content"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="refresh-pricing-btn" class="btn btn-outline">↻ 刷新定价</button>
+        <button type="button" class="btn btn-primary" data-close-modal="pricing-modal">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="./js/config.js?v=14" defer></script>
+  <script src="./js/app.js?v=14" defer></script>
 </body>
 </html>

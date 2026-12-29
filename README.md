@@ -45,7 +45,7 @@ GoodSir Payment Screenshots/
 
 ## 组织仓库部署步骤
 
-1. **配置 Google Sheet Apps Script（v12）**
+1. **配置 Google Sheet Apps Script（v13）**
    - 打开你的 Google Sheet → **扩展程序 → Apps Script**，将 [google-apps-script/Code.gs](./google-apps-script/Code.gs) 粘贴覆盖并保存。
    - 点击左侧齿轮 **项目设置（Project Settings）→ 脚本属性（Script Properties）→ 添加脚本属性**：
      - 属性名：`ADMIN_ACCOUNTS`
@@ -60,7 +60,16 @@ GoodSir Payment Screenshots/
    - 进入 **Settings → Pages → Build and deployment → Source** 选择 **GitHub Actions**。
    - 推送代码到 `main` 分支（或在 Actions 页面点 Run workflow），约 1 分钟自动上线！
 
-更新 Apps Script 后必须重新部署新版本，否则线上仍会运行旧脚本，Warranty Tier 与收款截图不会写入表格。
+更新 Apps Script 后必须重新部署新版本，否则线上仍会运行旧脚本，Warranty Tier 与收款截图不会写入表格，Pricing 按钮也无法读取最新官方定价。
+
+## Pricing 官方销售定价
+
+登录后，顶部栏 **Pricing** 按钮会只读拉取 Google Sheet 中名为 `Pricing` 的标签页。前端不写死价格；在表格里增改行后，点刷新即可看到最新内容。
+
+- Apps Script 新增只读操作 `getPricing`，需要登录后的 Token（或本地服务端 `API_SECRET`）。
+- 只读取 `Pricing` 标签页，不会读取或展示内部成本、KYC 打款或利润表。
+- 更新 `Code.gs` 后必须重新部署新版本，否则 App 会提示需要重新部署。
+- 本地 Node 模式没有真实 Pricing 表时，会返回结构相同的本地预览，便于调试界面。
 
 ## 本地开发与测试
 

@@ -272,6 +272,15 @@ test('Apps Script source creates Transactions sheet and never writes GoodSirReco
   const appSrc = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'app.js'), 'utf8');
   assert.match(appSrc, /Array\.from\(txAppendInput\.files \|\| \[\]\)/);
   assert.match(appSrc, /appendScreenshots: true/);
+  assert.match(appSrc, /requireScreenshot: false/);
+  assert.match(appSrc, /补传首付截图/);
+  assert.match(appSrc, /syncInitialBackfillChip/);
+  const htmlSrc = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
+  assert.match(htmlSrc, /前往收支流水管理收款 \/ 退款与截图/);
+  assert.match(htmlSrc, /id="edit-open-tx-btn">查看收支流水/);
+  assert.match(htmlSrc, /补录首付（仅旧订单）/);
+  assert.doesNotMatch(htmlSrc, /id="edit-screenshot"/);
+  assert.doesNotMatch(htmlSrc, /收款截图上传 <span class="opt-badge" id="edit-screenshot-badge"/);
   const cssSrc = fs.readFileSync(path.join(__dirname, '..', 'public', 'css', 'style.css'), 'utf8');
   assert.match(cssSrc, /\.tx-type-selector \.toggle-chip input:checked \+ span/);
 });
@@ -342,6 +351,8 @@ test('Local API logs Initial, records Upgrade/Renewal/Refund, syncs parent order
     assert.equal(listedBody.totalPaid, 2999);
     assert.equal(listedBody.netReceived, 2999);
     assert.equal(listedBody.timeline[0].synthetic, false);
+    assert.ok(listedBody.transactions[0].screenshotUrl);
+    assert.equal(listedBody.transactions[0].operator, 'sir1');
 
     const upgradeRes = await fetch(`${baseUrl}/api/transactions`, {
       method: 'POST',
@@ -560,10 +571,14 @@ test('Legacy local rows without Initial transactions still show baseline totals'
         currency: 'CNY',
         transactionDate: '2026-12-01',
         plan: 'Pro',
-        notes: '首付补录',
+        notes: '补传首付截图',
+        screenshots: [{ data: TINY_PNG_BASE64, mime: 'image/png', fileName: 'legacy-pay.png' }],
       }),
     });
     assert.equal(backfill.status, 201);
+    const backfillBody = await backfill.json();
+    assert.equal(backfillBody.transaction.type, 'Initial');
+    assert.equal(backfillBody.transaction.screenshotUrls.length, 1);
     const after = await fetch(`${baseUrl}/api/transactions?orderId=GS-OLD-1`, {
       headers: { Cookie: cookie },
     });
@@ -571,6 +586,19 @@ test('Legacy local rows without Initial transactions still show baseline totals'
     assert.equal(afterBody.transactions.length, 1);
     assert.equal(afterBody.timeline[0].synthetic, false);
     assert.equal(afterBody.totalPaid, 199);
+    assert.equal(afterBody.netReceived, 199);
+
+    const dupInitial = await fetch(`${baseUrl}/api/transactions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        orderId: 'GS-OLD-1',
+        type: 'Initial',
+        amount: 199,
+        transactionDate: '2026-12-01',
+      }),
+    });
+    assert.equal(dupInitial.status, 409);
   } finally {
     await new Promise((resolve) => server.close(resolve));
     fs.rmSync(dir, { recursive: true, force: true });

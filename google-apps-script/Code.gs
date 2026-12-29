@@ -317,10 +317,10 @@ function doPost(e) {
       if (action === 'updateRecord') {
         const payload = req.data || req;
         const existingRecord = findRecordById(req.id);
-        const validated = validateRecordInput(
-          payload,
-          existingRecord ? existingRecord.paymentScreenshot || '' : ''
-        );
+        const validated = validateRecordInput(payload, {
+          existingPaymentScreenshot: existingRecord ? existingRecord.paymentScreenshot || '' : '',
+          requirePaymentScreenshot: false,
+        });
         if (!validated.ok) {
           return jsonResponse({
             ok: false,
@@ -709,9 +709,14 @@ function isPaidScreenshotMissing(paid, screenshotUrl, screenshotData) {
   return true;
 }
 
-function validateRecordInput(payload, existingPaymentScreenshot) {
+function validateRecordInput(payload, existingPaymentScreenshotOrOptions) {
   const errors = {};
-  const existingScreenshot = String(existingPaymentScreenshot || '').trim();
+  const options =
+    existingPaymentScreenshotOrOptions && typeof existingPaymentScreenshotOrOptions === 'object'
+      ? existingPaymentScreenshotOrOptions
+      : { existingPaymentScreenshot: existingPaymentScreenshotOrOptions };
+  const existingScreenshot = String(options.existingPaymentScreenshot || '').trim();
+  const requirePaymentScreenshot = options.requirePaymentScreenshot !== false;
   const name = String(payload && payload.name !== undefined ? payload.name : '').trim();
   if (!name) errors.name = '请填写 Name/称号';
 
@@ -849,6 +854,7 @@ function validateRecordInput(payload, existingPaymentScreenshot) {
   }
 
   if (
+    requirePaymentScreenshot &&
     isPaidScreenshotMissing(paid, paymentScreenshot || existingScreenshot, paymentScreenshotData) &&
     !errors.paymentScreenshot
   ) {
@@ -1221,15 +1227,6 @@ function updateRecord(id, data, expectedUpdatedAt, actor) {
       errors: { paymentScreenshot: screenshot.message },
     };
   }
-  if (isPaidScreenshotMissing(data.paid, screenshot.url, '')) {
-    return {
-      ok: false,
-      status: 400,
-      message: '已支付订单必须上传收款截图',
-      errors: { paymentScreenshot: '已支付订单必须上传收款截图' },
-    };
-  }
-
   const updated = {
     id: existing.id,
     name: data.name,

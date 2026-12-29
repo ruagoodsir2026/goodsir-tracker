@@ -402,6 +402,7 @@ function createApp(options = {}) {
             const existing = existingList.find((r) => r.id === id);
             const validated = validateRecordInput(body, {
               existingPaymentScreenshot: existing ? existing.paymentScreenshot || '' : '',
+              requirePaymentScreenshot: false,
             });
             if (!validated.ok) {
               return sendJson(res, 400, {

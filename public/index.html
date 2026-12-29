@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Noto+Serif+SC:wght@500;700;900&family=Playfair+Display:ital,wght@0,600;0,800;1,600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./css/style.css?v=14" />
+  <link rel="stylesheet" href="./css/style.css?v=17" />
 </head>
 <body>
   <!-- Toast Notifications -->
@@ -938,6 +938,24 @@
           </div>
           <input type="hidden" id="edit-id" name="id" />
 
+          <div id="edit-tx-summary" class="tx-inline-summary hidden">
+            <div class="tx-summary-bar">
+              <div class="tx-summary-item">
+                <span>累计收款</span>
+                <strong id="edit-tx-paid">0</strong>
+              </div>
+              <div class="tx-summary-item">
+                <span>累计退款</span>
+                <strong id="edit-tx-refunded">0</strong>
+              </div>
+              <div class="tx-summary-item">
+                <span>实收净额</span>
+                <strong id="edit-tx-net">0</strong>
+              </div>
+            </div>
+            <button type="button" class="btn btn-outline btn-sm" id="edit-open-tx-btn">查看收支流水</button>
+          </div>
+
           <div class="form-grid">
             <div class="field-group">
               <label for="edit-name">Name/称号 <span class="req-badge">必填</span></label>
@@ -1160,6 +1178,138 @@
     </div>
   </div>
 
+  <!-- ==================== TRANSACTIONS LEDGER MODAL ==================== -->
+  <div id="transactions-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="transactions-modal-title">
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <div>
+          <h3 id="transactions-modal-title">收支流水</h3>
+          <p id="transactions-modal-sub" class="muted-note"></p>
+        </div>
+        <button type="button" class="modal-close-btn" data-close-modal="transactions-modal" aria-label="关闭">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="tx-summary-bar" id="tx-summary-bar">
+          <div class="tx-summary-item">
+            <span>累计收款</span>
+            <strong id="tx-total-paid">0</strong>
+          </div>
+          <div class="tx-summary-item">
+            <span>累计退款</span>
+            <strong id="tx-total-refunded">0</strong>
+          </div>
+          <div class="tx-summary-item tx-summary-net">
+            <span>实收净额</span>
+            <strong id="tx-net-received">0</strong>
+          </div>
+        </div>
+
+        <div id="tx-timeline" class="tx-timeline"></div>
+
+        <form id="tx-form" class="goodsir-form tx-form" novalidate>
+          <div class="form-section-title">
+            <span>+ 记一笔</span>
+            <span class="section-rule"></span>
+          </div>
+          <input type="hidden" id="tx-order-id" />
+
+          <div class="field-group">
+            <label>类型 <span class="req-badge">必填</span></label>
+            <div class="tx-type-selector" role="radiogroup" aria-label="流水类型">
+              <label class="toggle-chip">
+                <input type="radio" name="txType" value="Upgrade" checked />
+                <span>升级补差</span>
+              </label>
+              <label class="toggle-chip">
+                <input type="radio" name="txType" value="Renewal" />
+                <span>续费</span>
+              </label>
+              <label class="toggle-chip">
+                <input type="radio" name="txType" value="Refund" />
+                <span>退款</span>
+              </label>
+              <label class="toggle-chip">
+                <input type="radio" name="txType" value="Initial" />
+                <span>首付补录</span>
+              </label>
+            </div>
+            <span class="field-error" data-tx-error-for="type"></span>
+          </div>
+
+          <div class="form-grid">
+            <div class="field-group">
+              <label for="tx-amount">金额（正数） <span class="req-badge">必填</span></label>
+              <input id="tx-amount" name="amount" type="number" min="0" step="any" inputmode="decimal" placeholder="退款也请填正数" required />
+              <span class="field-error" data-tx-error-for="amount"></span>
+            </div>
+            <div class="field-group">
+              <div class="label-with-action">
+                <label for="tx-date">交易日期 <span class="req-badge">必填</span></label>
+                <button type="button" class="mini-helper-btn" id="tx-date-today">今天</button>
+              </div>
+              <input id="tx-date" name="transactionDate" type="date" required />
+              <span class="field-error" data-tx-error-for="transactionDate"></span>
+            </div>
+            <div class="field-group">
+              <label for="tx-plan">计划</label>
+              <input id="tx-plan" name="plan" type="text" maxlength="80" placeholder="如 Max / Ultra" />
+              <span class="field-error" data-tx-error-for="plan"></span>
+            </div>
+            <div class="field-group">
+              <label for="tx-currency">币种</label>
+              <input id="tx-currency" name="currency" type="text" list="currency-options" value="CNY" maxlength="12" />
+            </div>
+            <div class="field-group field-span-2">
+              <label for="tx-notes">备注 <span class="opt-badge">选填</span></label>
+              <input id="tx-notes" name="notes" type="text" maxlength="500" placeholder="例如 Mid-cycle upgrade Max -> Ultra" />
+            </div>
+            <div class="field-group field-span-2">
+              <label for="tx-screenshot">收款 / 退款截图 <span class="opt-badge">可多选</span></label>
+              <div class="screenshot-uploader" data-screenshot-prefix="tx" id="tx-screenshot-drop">
+                <input
+                  id="tx-screenshot"
+                  class="screenshot-file-input"
+                  type="file"
+                  multiple
+                  accept="image/*"
+                />
+                <div class="tx-shot-preview-list hidden" id="tx-screenshot-preview-box"></div>
+                <div class="screenshot-preview-actions">
+                  <button type="button" class="btn btn-outline btn-xs hidden" id="tx-clear-screenshots" data-clear-screenshot="tx">
+                    清空已选截图
+                  </button>
+                </div>
+                <p class="screenshot-hint">可一次选择或拖入多张聊天/转账截图。每张都会单独保存，不会覆盖订单原来的收款截图。</p>
+              </div>
+              <input id="tx-append-screenshot" class="hidden" type="file" multiple accept="image/*" />
+              <span class="field-error" data-tx-error-for="screenshotUrl"></span>
+            </div>
+          </div>
+
+          <div id="tx-sync-box" class="conditional-box">
+            <label class="tx-sync-toggle">
+              <input type="checkbox" id="tx-sync-parent" />
+              <span>同步更新订单当前计划 / 下次续费时间</span>
+            </label>
+            <div id="tx-sync-fields" class="form-grid hidden">
+              <div class="field-group" id="tx-sync-plan-group">
+                <label for="tx-sync-plan">同步后的具体计划</label>
+                <input id="tx-sync-plan" type="text" maxlength="80" />
+              </div>
+              <div class="field-group">
+                <label for="tx-sync-renewal">同步后的下次续费时间</label>
+                <input id="tx-sync-renewal" type="text" inputmode="numeric" placeholder="DD/MM/YYYY 或 0" />
+              </div>
+            </div>
+          </div>
+
+          <div id="tx-form-error" class="form-alert hidden" role="alert"></div>
+          <button type="submit" id="tx-submit-btn" class="btn btn-primary btn-full">保存这一笔</button>
+        </form>
+      </div>
+    </div>
+  </div>
+
   <!-- ==================== DELETE CONFIRM MODAL ==================== -->
   <div id="delete-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="delete-modal-title">
     <div class="modal-dialog modal-sm">
@@ -1199,7 +1349,7 @@
           <h4>安全连接与更新说明：</h4>
           <ol>
             <li>管理员账号密码仅保存在你的 Google Sheet → <strong>Apps Script → 项目设置 → 脚本属性</strong>（<code>ADMIN_ACCOUNTS</code>），绝不写入代码仓库。</li>
-            <li>当前前端版本：<code>v14</code>，打开 App 会自动检查更新；若仍显示旧缓存，点下方按钮一键清除并重载。</li>
+            <li>当前前端版本：<code>v17</code>，打开 App 会自动检查更新；若仍显示旧缓存，点下方按钮一键清除并重载。</li>
           </ol>
         </div>
       </div>
@@ -1309,7 +1459,7 @@
     </div>
   </div>
 
-  <script src="./js/config.js?v=14" defer></script>
-  <script src="./js/app.js?v=14" defer></script>
+  <script src="./js/config.js?v=17" defer></script>
+  <script src="./js/app.js?v=17" defer></script>
 </body>
 </html>

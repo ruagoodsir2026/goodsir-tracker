@@ -96,7 +96,12 @@
     pendingScreenshots: {
       reg: null,
       edit: null,
+      tx: [],
     },
+    appendTxId: null,
+    transactions: [],
+    txSummaries: {},
+    txOrderId: null,
     existingEditScreenshot: '',
     quipIndex: 0,
     lastSyncAt: 0,
@@ -140,6 +145,21 @@
   function getTodayDDMMYYYY() {
     return formatDateDDMMYYYY(new Date());
   }
+
+  function getTodayIsoDate() {
+    const now = new Date();
+    const yyyy = now.getFullYear();
+    const mm = String(now.getMonth() + 1).padStart(2, '0');
+    const dd = String(now.getDate()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd}`;
+  }
+
+  const TX_TYPE_LABELS = {
+    Initial: '首付',
+    Upgrade: '升级补差',
+    Renewal: '续费',
+    Refund: '退款',
+  };
 
   function addOneMonthFromDDMMYYYY(baseValue) {
     let baseDate = new Date();
@@ -277,7 +297,95 @@
     }
   }
 
+  function txScreenshotUrls(tx) {
+    if (!tx) return [];
+    if (Array.isArray(tx.screenshotUrls) && tx.screenshotUrls.length) {
+      return tx.screenshotUrls.filter(Boolean);
+    }
+    const raw = String(tx.screenshotUrl || '').trim();
+    if (!raw) return [];
+    if (raw.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed.map((item) => String(item || '').trim()).filter(Boolean);
+      } catch {
+        // Fall through to newline parsing.
+      }
+    }
+    return raw.split(/\n+/).map((item) => item.trim()).filter(Boolean);
+  }
+
+  function renderTxShotChips(tx) {
+    const urls = txScreenshotUrls(tx);
+    if (!urls.length) return '<span class="cell-muted">无截图</span>';
+    return `<div class="tx-shot-chip-row">${urls
+      .map(
+        (url, idx) =>
+          `<button type="button" class="tx-shot-chip" data-view-screenshot="${escapeHtml(url)}">截图 ${idx + 1}</button>`
+      )
+      .join('')}</div>`;
+  }
+
+  function renderTxPendingPreviews() {
+    const box = $('tx-screenshot-preview-box');
+    const clearBtn = $('tx-clear-screenshots');
+    const pending = Array.isArray(state.pendingScreenshots.tx) ? state.pendingScreenshots.tx : [];
+    if (!box) return;
+    if (!pending.length) {
+      box.classList.add('hidden');
+      box.innerHTML = '';
+      if (clearBtn) clearBtn.classList.add('hidden');
+      return;
+    }
+    box.classList.remove('hidden');
+    if (clearBtn) clearBtn.classList.remove('hidden');
+    box.innerHTML = pending
+      .map(
+        (shot, idx) => `
+          <div class="tx-shot-preview">
+            <img src="${escapeHtml(shot.previewUrl)}" alt="截图 ${idx + 1} 预览" />
+            <button type="button" data-remove-tx-shot="${idx}">移除</button>
+          </div>`
+      )
+      .join('');
+  }
+
+  function clearPendingTxScreenshots() {
+    const pending = Array.isArray(state.pendingScreenshots.tx) ? state.pendingScreenshots.tx : [];
+    pending.forEach((shot) => {
+      if (shot && shot.previewUrl) URL.revokeObjectURL(shot.previewUrl);
+    });
+    state.pendingScreenshots.tx = [];
+    const input = $('tx-screenshot');
+    if (input) input.value = '';
+    renderTxPendingPreviews();
+  }
+
+  async function addPendingTxScreenshots(fileList) {
+    const files = Array.from(fileList || []).filter(Boolean);
+    if (!files.length) return;
+    const pending = Array.isArray(state.pendingScreenshots.tx) ? state.pendingScreenshots.tx : [];
+    if (pending.length + files.length > 8) {
+      showToast('每笔流水最多 8 张截图', 'error');
+      return;
+    }
+    try {
+      for (const file of files) {
+        pending.push(await compressScreenshotFile(file));
+      }
+      state.pendingScreenshots.tx = pending;
+      renderTxPendingPreviews();
+      clearScreenshotFieldError('tx');
+    } catch (err) {
+      showToast(err.message || '截图处理失败', 'error');
+    }
+  }
+
   function clearPendingScreenshot(prefix, { keepExisting = false } = {}) {
+    if (prefix === 'tx') {
+      clearPendingTxScreenshots();
+      return;
+    }
     const pending = state.pendingScreenshots[prefix];
     if (pending && pending.previewUrl) {
       URL.revokeObjectURL(pending.previewUrl);
@@ -413,6 +521,18 @@
       return { ok: true, message: '已退出登录' };
     } else if (url === '/api/pricing' && method === 'GET') {
       payload = { action: 'getPricing', token };
+    } else if ((url === '/api/transactions' || url.startsWith('/api/transactions?')) && method === 'GET') {
+      const query = url.includes('?') ? url.slice(url.indexOf('?') + 1) : '';
+      const orderId = new URLSearchParams(query).get('orderId') || '';
+      payload = { action: 'getTransactions', token, orderId };
+    } else if (url === '/api/transactions' && method === 'POST') {
+      payload = { action: 'addTransaction', token, data: body };
+    } else if (/^\/api\/transactions\/([^/]+)$/.test(url) && method === 'PUT') {
+      const id = decodeURIComponent(url.match(/^\/api\/transactions\/([^/]+)$/)[1]);
+      payload = { action: 'updateTransaction', token, id, data: body };
+    } else if (/^\/api\/transactions\/([^/]+)$/.test(url) && method === 'DELETE') {
+      const id = decodeURIComponent(url.match(/^\/api\/transactions\/([^/]+)$/)[1]);
+      payload = { action: 'deleteTransaction', token, id };
     } else if (url === '/api/records' && method === 'GET') {
       payload = { action: 'listRecords', token };
     } else if (url === '/api/records' && method === 'POST') {
@@ -537,7 +657,7 @@
   function enterLoginView() {
     stopAutoRefresh();
     state.user = null;
-    ['edit-modal', 'delete-modal', 'sheets-modal', 'admins-modal', 'screenshot-modal', 'pricing-modal'].forEach(closeModal);
+    ['edit-modal', 'delete-modal', 'sheets-modal', 'admins-modal', 'screenshot-modal', 'pricing-modal', 'transactions-modal'].forEach(closeModal);
     $('app-view').classList.add('hidden');
     $('login-view').classList.remove('hidden');
     $('login-password').value = '';
@@ -797,6 +917,11 @@
   }
 
   function clearScreenshotFieldError(prefix) {
+    if (prefix === 'tx') {
+      const span = document.querySelector('[data-tx-error-for="screenshotUrl"]');
+      if (span) span.textContent = '';
+      return;
+    }
     const form = prefix === 'reg' ? $('register-form') : $('edit-form');
     if (!form) return;
     const errorAttr = prefix === 'reg' ? 'data-error-for' : 'data-edit-error-for';
@@ -1023,6 +1148,7 @@
     try {
       const data = await apiRequest('/api/records', { method: 'GET' });
       state.records = Array.isArray(data.records) ? data.records : [];
+      await loadTransactions({ silent: true });
       if (data.storage) {
         state.storage = data.storage;
         renderStorageStatus(data.storage);
@@ -1146,6 +1272,7 @@
     clearPendingScreenshot('edit', { keepExisting: true });
     syncDeliveryExtraVisibility('edit', record.delivered);
     syncPaymentScreenshotRequirement('edit', record.paid);
+    renderEditTransactionSummary(record.id);
   }
 
   function openEditModal(recordId) {
@@ -1248,7 +1375,7 @@
     const el = $(modalId);
     if (!el) return;
     el.classList.add('hidden');
-    const anyOpen = ['edit-modal', 'delete-modal', 'sheets-modal', 'admins-modal', 'screenshot-modal', 'pricing-modal'].some(
+    const anyOpen = ['edit-modal', 'delete-modal', 'sheets-modal', 'admins-modal', 'screenshot-modal', 'pricing-modal', 'transactions-modal'].some(
       (id) => $(id) && !$(id).classList.contains('hidden')
     );
     if (!anyOpen) {
@@ -1424,6 +1551,246 @@
     }
   }
 
+  function txSummaryFor(orderId) {
+    return state.txSummaries[orderId] || null;
+  }
+
+  function formatTxMoney(amount, currency) {
+    return `${currency || 'CNY'} ${formatPrice(amount)}`;
+  }
+
+  function renderTxBadgeHtml(record) {
+    const summary = txSummaryFor(record.id);
+    if (!summary) return '';
+    const bits = [];
+    if (summary.hasRefund) bits.push('<span class="tx-badge">有退款</span>');
+    const price = Number(record.price) || 0;
+    if (summary.transactionCount > 1 || Math.abs((summary.netReceived || 0) - price) > 0.009) {
+      bits.push(`<span class="tx-net-hint">净额 ${escapeHtml(formatPrice(summary.netReceived))}</span>`);
+    }
+    return bits.join('');
+  }
+
+  async function loadTransactions({ silent = false } = {}) {
+    try {
+      const data = await apiRequest('/api/transactions', { method: 'GET' });
+      state.transactions = Array.isArray(data.transactions) ? data.transactions : [];
+      state.txSummaries = data.summaries && typeof data.summaries === 'object' ? data.summaries : {};
+    } catch (err) {
+      state.transactions = [];
+      state.txSummaries = {};
+      if (!silent) showToast(err.message || '流水加载失败', 'error');
+    }
+  }
+
+  function renderEditTransactionSummary(orderId) {
+    const box = $('edit-tx-summary');
+    if (!box) return;
+    const record = state.records.find((r) => r.id === orderId);
+    const summary = txSummaryFor(orderId);
+    if (!record || !summary) {
+      box.classList.add('hidden');
+      return;
+    }
+    $('edit-tx-paid').textContent = formatTxMoney(summary.totalPaid, record.currency);
+    $('edit-tx-refunded').textContent = formatTxMoney(summary.totalRefunded, record.currency);
+    $('edit-tx-net').textContent = formatTxMoney(summary.netReceived, record.currency);
+    box.classList.remove('hidden');
+  }
+
+  function currentTxType() {
+    const checked = document.querySelector('#tx-form input[name="txType"]:checked');
+    return checked ? checked.value : 'Upgrade';
+  }
+
+  function syncTxFormForType() {
+    const type = currentTxType();
+    const syncBox = $('tx-sync-box');
+    const canSync = type === 'Upgrade' || type === 'Renewal';
+    if (syncBox) syncBox.classList.toggle('hidden', !canSync);
+    if (!canSync && $('tx-sync-parent')) $('tx-sync-parent').checked = false;
+    const showFields = canSync && $('tx-sync-parent') && $('tx-sync-parent').checked;
+    if ($('tx-sync-fields')) $('tx-sync-fields').classList.toggle('hidden', !showFields);
+    if ($('tx-sync-plan-group')) $('tx-sync-plan-group').classList.toggle('hidden', type !== 'Upgrade');
+  }
+
+  function renderTransactionTimeline(timeline, currency) {
+    const box = $('tx-timeline');
+    if (!box) return;
+    if (!timeline.length) {
+      box.innerHTML = '<p class="muted-note">这笔订单还没有流水。旧订单会把原始收款当作首付基线显示。</p>';
+      return;
+    }
+    box.innerHTML = timeline
+      .map((tx) => {
+        const isRefund = tx.type === 'Refund';
+        const amountText = `${isRefund ? '-' : '+'}${formatTxMoney(tx.amount, tx.currency || currency)}`;
+        const shotHtml = renderTxShotChips(tx);
+        const baselineNote = tx.synthetic ? '<span class="cell-muted">基线（尚未写入 Transactions）</span>' : '';
+        const appendBtn = tx.synthetic
+          ? ''
+          : `<button type="button" class="btn btn-outline btn-xs" data-append-tx="${escapeHtml(tx.id)}">追加截图</button>`;
+        const deleteBtn = tx.synthetic
+          ? ''
+          : `<button type="button" class="btn btn-danger btn-xs" data-delete-tx="${escapeHtml(tx.id)}">删除</button>`;
+        return `
+          <article class="tx-event">
+            <div class="tx-event-top">
+              <div>
+                <span class="tx-type-pill tx-type-${escapeHtml(tx.type)}">${escapeHtml(TX_TYPE_LABELS[tx.type] || tx.type)}</span>
+                <span class="cell-mono">${escapeHtml(tx.transactionDate || '')}</span>
+              </div>
+              <div class="tx-event-amount ${isRefund ? 'is-refund' : ''}">${escapeHtml(amountText)}</div>
+            </div>
+            <div class="tx-event-meta">
+              <span>计划 ${escapeHtml(tx.plan || '—')}</span>
+              <span>操作人 ${escapeHtml(tx.operator || '—')}</span>
+              ${tx.notes ? `<span>${escapeHtml(tx.notes)}</span>` : ''}
+              ${baselineNote}
+            </div>
+            <div class="tx-event-actions">
+              ${shotHtml}
+              ${appendBtn}
+              ${deleteBtn}
+            </div>
+          </article>
+        `;
+      })
+      .join('');
+  }
+
+  function resetTxForm(record) {
+    const form = $('tx-form');
+    if (form) form.reset();
+    $('tx-order-id').value = record.id;
+    $('tx-date').value = getTodayIsoDate();
+    $('tx-currency').value = record.currency || 'CNY';
+    $('tx-plan').value = record.planDetail || record.plan || '';
+    $('tx-sync-plan').value = record.planDetail || '';
+    $('tx-sync-renewal').value = record.nextRenewalDate || '';
+    $('tx-sync-parent').checked = false;
+    document.querySelectorAll('#tx-form input[name="txType"]').forEach((input) => {
+      input.checked = input.value === 'Upgrade';
+    });
+    clearPendingScreenshot('tx');
+    $('tx-form-error').classList.add('hidden');
+    syncTxFormForType();
+  }
+
+  async function openTransactionsModal(recordId) {
+    const record = state.records.find((r) => r.id === recordId);
+    if (!record) return;
+    state.txOrderId = recordId;
+    $('transactions-modal-title').textContent = `收支流水 · ${record.name}`;
+    $('transactions-modal-sub').textContent = `${record.plan} ${record.planDetail || ''} · ${record.id}`.trim();
+    resetTxForm(record);
+    try {
+      const data = await apiRequest(`/api/transactions?orderId=${encodeURIComponent(recordId)}`, { method: 'GET' });
+      const currency = record.currency || 'CNY';
+      $('tx-total-paid').textContent = formatTxMoney(data.totalPaid || 0, currency);
+      $('tx-total-refunded').textContent = formatTxMoney(data.totalRefunded || 0, currency);
+      $('tx-net-received').textContent = formatTxMoney(data.netReceived || 0, currency);
+      const timeline = Array.isArray(data.timeline) ? data.timeline : [];
+      renderTransactionTimeline(timeline, currency);
+      const latestPlan = [...timeline].reverse().map((tx) => String(tx.plan || '').trim()).find(Boolean);
+      if (latestPlan && $('tx-plan')) $('tx-plan').value = latestPlan;
+      if (data.summaries) state.txSummaries = data.summaries;
+    } catch (err) {
+      showToast(err.message || '流水加载失败', 'error');
+    }
+    $('transactions-modal').classList.remove('hidden');
+    document.body.style.overflow = 'hidden';
+  }
+
+  async function handleTxSubmit(e) {
+    e.preventDefault();
+    const record = state.records.find((r) => r.id === state.txOrderId);
+    if (!record) return;
+    const type = currentTxType();
+    const amount = $('tx-amount').value;
+    const transactionDate = $('tx-date').value;
+    const errors = {};
+    if (amount === '' || Number(amount) < 0 || !Number.isFinite(Number(amount))) {
+      errors.amount = '请填写大于或等于 0 的金额';
+    }
+    if (!transactionDate) errors.transactionDate = '请选择交易日期';
+    document.querySelectorAll('[data-tx-error-for]').forEach((el) => {
+      el.textContent = errors[el.dataset.txErrorFor] || '';
+    });
+    if (Object.keys(errors).length) {
+      $('tx-form-error').textContent = Object.values(errors)[0];
+      $('tx-form-error').classList.remove('hidden');
+      return;
+    }
+
+    const pending = Array.isArray(state.pendingScreenshots.tx) ? state.pendingScreenshots.tx : [];
+    const payload = {
+      orderId: record.id,
+      type,
+      amount: Number(amount),
+      currency: $('tx-currency').value || record.currency || 'CNY',
+      transactionDate,
+      plan: $('tx-plan').value.trim() || record.planDetail || '',
+      notes: $('tx-notes').value.trim(),
+      syncParent: Boolean($('tx-sync-parent').checked && (type === 'Upgrade' || type === 'Renewal')),
+      syncPlanDetail: $('tx-sync-plan').value.trim(),
+      syncNextRenewalDate: $('tx-sync-renewal').value.trim(),
+    };
+    if (pending.length) {
+      payload.screenshots = pending.map((shot) => ({
+        data: shot.dataBase64,
+        mime: shot.mimeType,
+        fileName: shot.fileName,
+        screenshotData: shot.dataBase64,
+        screenshotMime: shot.mimeType,
+      }));
+    }
+
+    const btn = $('tx-submit-btn');
+    btn.disabled = true;
+    try {
+      const data = await apiRequest('/api/transactions', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      if (data.record) {
+        const idx = state.records.findIndex((r) => r.id === data.record.id);
+        if (idx !== -1) state.records[idx] = data.record;
+      }
+      await loadTransactions({ silent: true });
+      renderKpisAndBadge();
+      renderRecordsTable();
+      await openTransactionsModal(record.id);
+      if (!$('edit-modal').classList.contains('hidden')) {
+        renderEditTransactionSummary(record.id);
+        const latest = state.records.find((r) => r.id === record.id);
+        if (latest) {
+          $('edit-plan-detail-container') && populateEditForm(latest);
+        }
+      }
+      showToast(data.message || '已记入流水', 'success');
+    } catch (err) {
+      $('tx-form-error').textContent = err.message || '保存失败';
+      $('tx-form-error').classList.remove('hidden');
+      showToast(err.message || '保存失败', 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function handleDeleteTransaction(txId) {
+    if (!txId || !window.confirm('确定删除这一笔流水吗？')) return;
+    try {
+      await apiRequest(`/api/transactions/${encodeURIComponent(txId)}`, { method: 'DELETE' });
+      await loadTransactions({ silent: true });
+      renderRecordsTable();
+      if (state.txOrderId) await openTransactionsModal(state.txOrderId);
+      showToast('已删除该条流水', 'info');
+    } catch (err) {
+      showToast(err.message || '删除失败', 'error');
+    }
+  }
+
   function renderRecordsTable() {
     syncRenewalFilterUI();
     updateSortControlsUI();
@@ -1506,7 +1873,7 @@
             <td>${phoneHtml}</td>
             <td><span class="plan-pill plan-${escapeHtml(r.plan)}">${escapeHtml(r.plan)}</span></td>
             <td>${planDetailHtml}</td>
-            <td class="cell-price">${priceHtml}</td>
+            <td class="cell-price">${priceHtml}${renderTxBadgeHtml(r)}</td>
             <td class="cell-mono"><strong>${escapeHtml(r.currency)}</strong></td>
             <td>
               <span class="yn-badge ${r.paid === '是' ? 'yn-yes' : 'yn-no'}">
@@ -1531,6 +1898,9 @@
             <td>${operatorHtml}</td>
             <td>
               <div class="row-actions">
+                <button type="button" class="btn btn-outline btn-xs" data-action="tx" data-id="${escapeHtml(r.id)}">
+                  流水
+                </button>
                 <button type="button" class="btn btn-outline btn-xs" data-action="edit" data-id="${escapeHtml(r.id)}">
                   修改
                 </button>
@@ -1611,7 +1981,7 @@
             </div>
 
             <div class="mc-price-row">
-              <span class="mc-price">${priceText}</span>
+              <span class="mc-price">${priceText}${renderTxBadgeHtml(r)}</span>
               <div class="mc-badges">
                 <span class="yn-badge ${r.paid === '是' ? 'yn-yes' : 'yn-no'}">支付：${r.paid === '是' ? '是' : '否'}</span>
                 <span class="yn-badge ${r.delivered === '是' ? 'yn-yes' : 'yn-no'}">交付：${r.delivered === '是' ? '是' : '否'}</span>
@@ -1658,6 +2028,9 @@
             </div>
 
             <div class="mc-actions">
+              <button type="button" class="btn btn-outline btn-sm" data-action="tx" data-id="${escapeHtml(r.id)}">
+                流水
+              </button>
               <button type="button" class="btn btn-outline btn-sm" data-action="edit" data-id="${escapeHtml(r.id)}">
                 修改
               </button>
@@ -1996,7 +2369,7 @@
 
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
-        ['edit-modal', 'delete-modal', 'sheets-modal', 'admins-modal', 'screenshot-modal', 'pricing-modal'].forEach(closeModal);
+        ['edit-modal', 'delete-modal', 'sheets-modal', 'admins-modal', 'screenshot-modal', 'pricing-modal', 'transactions-modal'].forEach(closeModal);
       }
     });
 
@@ -2076,6 +2449,7 @@
       const { action, id } = btn.dataset;
       if (action === 'edit') openEditModal(id);
       if (action === 'delete') openDeleteModal(id);
+      if (action === 'tx') openTransactionsModal(id);
     };
     $('records-tbody').addEventListener('click', handleRecordActionClick);
     $('records-mobile-list').addEventListener('click', handleRecordActionClick);
@@ -2087,7 +2461,74 @@
         handleScreenshotFileChange(prefix, input.files && input.files[0]);
       });
     });
+    const txInput = $('tx-screenshot');
+    if (txInput) {
+      txInput.addEventListener('change', () => {
+        const files = Array.from(txInput.files || []);
+        txInput.value = '';
+        addPendingTxScreenshots(files);
+      });
+    }
+    const txAppendInput = $('tx-append-screenshot');
+    if (txAppendInput) {
+      txAppendInput.addEventListener('change', async () => {
+        const txId = state.appendTxId;
+        const files = Array.from(txAppendInput.files || []);
+        txAppendInput.value = '';
+        if (!txId || !files.length) return;
+        try {
+          const screenshots = [];
+          for (const file of Array.from(files)) {
+            const compressed = await compressScreenshotFile(file);
+            screenshots.push({
+              data: compressed.dataBase64,
+              mime: compressed.mimeType,
+              fileName: compressed.fileName,
+            });
+            if (compressed.previewUrl) URL.revokeObjectURL(compressed.previewUrl);
+          }
+          await apiRequest(`/api/transactions/${encodeURIComponent(txId)}`, {
+            method: 'PUT',
+            body: JSON.stringify({ appendScreenshots: true, screenshots }),
+          });
+          if (state.txOrderId) await openTransactionsModal(state.txOrderId);
+          showToast('已追加截图', 'success');
+        } catch (err) {
+          showToast(err.message || '追加截图失败', 'error');
+        } finally {
+          state.appendTxId = null;
+        }
+      });
+    }
+    const txDrop = $('tx-screenshot-drop');
+    if (txDrop) {
+      ['dragenter', 'dragover'].forEach((evt) => {
+        txDrop.addEventListener(evt, (e) => {
+          e.preventDefault();
+          txDrop.classList.add('is-drop');
+        });
+      });
+      ['dragleave', 'drop'].forEach((evt) => {
+        txDrop.addEventListener(evt, (e) => {
+          e.preventDefault();
+          txDrop.classList.remove('is-drop');
+        });
+      });
+      txDrop.addEventListener('drop', (e) => {
+        if (e.dataTransfer && e.dataTransfer.files) addPendingTxScreenshots(e.dataTransfer.files);
+      });
+    }
     document.addEventListener('click', (e) => {
+      const removeTxShot = e.target.closest('[data-remove-tx-shot]');
+      if (removeTxShot) {
+        const idx = Number(removeTxShot.dataset.removeTxShot);
+        const pending = Array.isArray(state.pendingScreenshots.tx) ? state.pendingScreenshots.tx : [];
+        const removed = pending.splice(idx, 1)[0];
+        if (removed && removed.previewUrl) URL.revokeObjectURL(removed.previewUrl);
+        state.pendingScreenshots.tx = pending;
+        renderTxPendingPreviews();
+        return;
+      }
       const clearBtn = e.target.closest('[data-clear-screenshot]');
       if (!clearBtn) return;
       clearPendingScreenshot(clearBtn.dataset.clearScreenshot, {
@@ -2109,6 +2550,50 @@
     });
     $('edit-form').addEventListener('submit', handleEditSubmit);
     $('confirm-delete-btn').addEventListener('click', confirmDelete);
+
+    const editOpenTxBtn = $('edit-open-tx-btn');
+    if (editOpenTxBtn) {
+      editOpenTxBtn.addEventListener('click', () => {
+        const id = $('edit-id').value;
+        if (id) openTransactionsModal(id);
+      });
+    }
+    const txForm = $('tx-form');
+    if (txForm) {
+      txForm.addEventListener('submit', handleTxSubmit);
+      txForm.addEventListener('change', (e) => {
+        if (e.target && (e.target.name === 'txType' || e.target.id === 'tx-sync-parent')) {
+          if (e.target.name === 'txType' && e.target.value === 'Upgrade') {
+            const record = state.records.find((r) => r.id === state.txOrderId);
+            if (record && !$('tx-plan').value) $('tx-plan').value = record.planDetail || '';
+          }
+          syncTxFormForType();
+        }
+      });
+    }
+    const txToday = $('tx-date-today');
+    if (txToday) {
+      txToday.addEventListener('click', () => {
+        $('tx-date').value = getTodayIsoDate();
+      });
+    }
+    const txTimeline = $('tx-timeline');
+    if (txTimeline) {
+      txTimeline.addEventListener('click', (e) => {
+        const shotBtn = e.target.closest('[data-view-screenshot]');
+        if (shotBtn) {
+          openScreenshotModal(shotBtn.dataset.viewScreenshot);
+          return;
+        }
+        const delBtn = e.target.closest('[data-delete-tx]');
+        if (delBtn) handleDeleteTransaction(delBtn.dataset.deleteTx);
+        const appendBtn = e.target.closest('[data-append-tx]');
+        if (appendBtn) {
+          state.appendTxId = appendBtn.dataset.appendTx;
+          $('tx-append-screenshot').click();
+        }
+      });
+    }
   }
 
   async function forceClearCacheAndReload() {

@@ -4,6 +4,7 @@ dist/
 docs/
 data/records.json
 data/admins.json
+data/transactions.json
 data/screenshots/
 google-apps-script/Code.local.gs
 *.log

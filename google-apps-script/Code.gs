@@ -1,5 +1,5 @@
 /**
- * GoodSir Tracker — Google Apps Script Serverless Backend (v13 · Pricing 只读)
+ * GoodSir Tracker — Google Apps Script Serverless Backend (v14 · Transactions 流水)
  *
  * 零硬编码密码、零硬编码密钥！
  * 所有敏感配置均保存在 Apps Script 的「项目设置 → 脚本属性（Script Properties）」中：
@@ -15,6 +15,7 @@
  * 3. 动态新增管理员密码至少 8 位，使用 1000 轮加盐 SHA-256 哈希存储
  * 4. LockService.getScriptLock() 服务端排队锁 + 乐观锁 409 冲突检测
  * 5. GoodSirRecords 仅读写 A:S 与 AA:AB；T:Z 为线上公式/自动化列，绝不写入、覆盖或清空
+ * 6. Transactions 独立流水表记录 Initial / Upgrade / Renewal / Refund，金额一律存正数，退款由 Type 决定扣减
  */
 
 const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
@@ -25,6 +26,7 @@ const HASH_ITERATIONS = 1000;
 const RECORDS_SHEET_NAME = 'GoodSirRecords';
 const ADMINS_SHEET_NAME = 'GoodSirAdmins';
 const PRICING_SHEET_NAME = 'Pricing';
+const TRANSACTIONS_SHEET_NAME = 'Transactions';
 
 const PLAN_OPTIONS_MAP = {
   Claude: ['Pro', 'Max', 'Ultra'],
@@ -68,6 +70,25 @@ const RECORD_HEADERS = [
 const EXTRA_HEADERS = ['Warranty Tier', 'Payment Screenshot'];
 
 const ADMIN_HEADERS = ['用户名', '密码哈希', '添加人', '创建时间'];
+
+const TRANSACTION_HEADERS = [
+  'Transaction ID',
+  'Order ID',
+  'Account ID',
+  'Delivery Email',
+  'Type',
+  'Plan',
+  'Amount',
+  'Currency',
+  'Transaction Date',
+  'Screenshot URLs',
+  'Notes',
+  'Operator',
+  'Created At',
+];
+
+const TRANSACTION_TYPES = ['Initial', 'Upgrade', 'Renewal', 'Refund'];
+const ACCOUNT_ID_COLUMN = 20;
 
 // ==================== 私有脚本属性读取（绝不写在代码里） ====================
 
@@ -121,7 +142,7 @@ function getConfiguredAdmins() {
 function doGet() {
   return jsonResponse({
     ok: true,
-    service: 'GoodSir Tracker Apps Script v13',
+    service: 'GoodSir Tracker Apps Script v14',
     configured: getConfiguredAdmins().length > 0,
     message: '服务正常运行中，请通过 GoodSir Tracker 打开。',
   });
@@ -178,6 +199,7 @@ function doPost(e) {
 
     if (action === 'ping') {
       ensureRecordsSheet();
+      ensureTransactionsSheet();
       return jsonResponse({ ok: true, sheetName: RECORDS_SHEET_NAME, storage: getStorageMeta() });
     }
 
@@ -200,6 +222,10 @@ function doPost(e) {
 
     if (action === 'getPricing') {
       return jsonResponse(readPricingSheet());
+    }
+
+    if (action === 'getTransactions') {
+      return jsonResponse(getTransactionsPayload(req.orderId || ''));
     }
 
     // --- 所有写入/修改/删除操作全部进入 Google 服务端排队锁 ---
@@ -225,6 +251,7 @@ function doPost(e) {
             });
           }
           const created = createRecordRow(prepared.record);
+          maybeLogInitialTransaction(created, actor);
           return jsonResponse({ ok: true, record: created });
         }
         const validated = validateRecordInput(req.data || req);
@@ -279,6 +306,7 @@ function doPost(e) {
           updatedBy: actor,
         };
         createRecordRow(record);
+        maybeLogInitialTransaction(record, actor);
         return jsonResponse({
           ok: true,
           record: record,
@@ -307,7 +335,26 @@ function doPost(e) {
           req.expectedUpdatedAt || null,
           isServerSecretValid ? String(req.actor || '') : actor
         );
+        if (result && result.ok && result.record) {
+          maybeLogInitialTransaction(result.record, isServerSecretValid ? String(req.actor || actor) : actor);
+        }
         return jsonResponse(result);
+      }
+
+      if (action === 'addTransaction') {
+        return jsonResponse(addTransaction(req.data || req, actor));
+      }
+
+      if (action === 'updateTransaction') {
+        return jsonResponse(updateTransactionRow(req.id, req.data || req, actor));
+      }
+
+      if (action === 'deleteTransaction') {
+        const deleted = deleteTransactionRow(req.id);
+        if (!deleted) {
+          return jsonResponse({ ok: false, status: 404, message: '未找到该条流水。' });
+        }
+        return jsonResponse({ ok: true, deleted: true, id: req.id, message: '已删除该条流水' });
       }
 
       if (action === 'deleteRecord') {
@@ -1011,7 +1058,7 @@ function formatCellAsText(value) {
   return String(value);
 }
 
-function rowToRecord(row, extraRow) {
+function rowToRecord(row, extraRow, accountId) {
   const priceNum = Number(row[8]);
   const extra = extraRow || [];
   return {
@@ -1036,6 +1083,7 @@ function rowToRecord(row, extraRow) {
     updatedBy: formatCellAsText(row[18]),
     warrantyTier: formatCellAsText(extra[0]).trim(),
     paymentScreenshot: formatCellAsText(extra[1]).trim(),
+    accountId: formatCellAsText(accountId).trim(),
   };
 }
 
@@ -1079,11 +1127,12 @@ function writeRecordRow(sheet, rowIndex, record) {
 function readRecordRows(sheet) {
   const lastRow = sheet.getLastRow();
   if (lastRow <= 1) {
-    return { coreRows: [], extraRows: [] };
+    return { coreRows: [], extraRows: [], accountRows: [] };
   }
   return {
     coreRows: sheet.getRange(2, 1, lastRow - 1, CORE_COLUMN_COUNT).getValues(),
     extraRows: sheet.getRange(2, EXTRA_COLUMN_START, lastRow - 1, EXTRA_HEADERS.length).getValues(),
+    accountRows: sheet.getRange(2, ACCOUNT_ID_COLUMN, lastRow - 1, 1).getValues(),
   };
 }
 
@@ -1093,7 +1142,13 @@ function listRecords() {
   const list = [];
   for (let i = 0; i < packed.coreRows.length; i++) {
     if (String(packed.coreRows[i][0] || '').trim()) {
-      list.push(rowToRecord(packed.coreRows[i], packed.extraRows[i] || []));
+      list.push(
+        rowToRecord(
+          packed.coreRows[i],
+          packed.extraRows[i] || [],
+          packed.accountRows[i] ? packed.accountRows[i][0] : ''
+        )
+      );
     }
   }
   return list;
@@ -1135,7 +1190,11 @@ function updateRecord(id, data, expectedUpdatedAt, actor) {
     return { ok: false, status: 404, message: '未找到该条记录。' };
   }
 
-  const existing = rowToRecord(rows[foundIdx], packed.extraRows[foundIdx] || []);
+  const existing = rowToRecord(
+    rows[foundIdx],
+    packed.extraRows[foundIdx] || [],
+    packed.accountRows[foundIdx] ? packed.accountRows[foundIdx][0] : ''
+  );
   if (expectedUpdatedAt && existing.updatedAt && existing.updatedAt !== expectedUpdatedAt) {
     return {
       ok: false,
@@ -1193,6 +1252,7 @@ function updateRecord(id, data, expectedUpdatedAt, actor) {
     createdAt: existing.createdAt,
     updatedAt: new Date().toISOString(),
     updatedBy: actor || existing.updatedBy || '',
+    accountId: existing.accountId || '',
   };
 
   writeRecordRow(sheet, foundIdx + 2, updated);
@@ -1300,7 +1360,7 @@ function screenshotExtension(mime) {
   return 'jpg';
 }
 
-function savePaymentScreenshotFile(data, recordId) {
+function savePaymentScreenshotFile(data, recordId, kind) {
   const raw = String(data.paymentScreenshotData || '').trim();
   if (!raw) return { ok: true, url: '' };
 
@@ -1326,8 +1386,14 @@ function savePaymentScreenshotFile(data, recordId) {
 
   const folder = getScreenshotTargetFolder(data);
   const safeId = String(recordId || 'shot').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) || 'shot';
+  const kindToken = String(kind || '')
+    .replace(/^\s+|\s+$/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, '')
+    .slice(0, 20);
+  const monthKey = billingMonthKey(data && data.startDate);
   const fileName =
-    billingMonthKey(data && data.startDate) +
+    (kindToken ? monthKey + '-' + kindToken : monthKey) +
     '_' +
     safeId +
     '_' +
@@ -1645,4 +1711,723 @@ function readPricingSheet() {
     rows: parsed.rows,
     fetchedAt: new Date().toISOString(),
   };
+}
+
+// ==================== Transactions 独立流水 ====================
+
+function ensureTransactionsSheet() {
+  const sheet = ensureSheet(TRANSACTIONS_SHEET_NAME, TRANSACTION_HEADERS);
+  const headerJ = String(sheet.getRange(1, 10).getValue() || '');
+  if (headerJ !== TRANSACTION_HEADERS[9]) {
+    styleHeaderRow(sheet, TRANSACTION_HEADERS);
+  }
+  return sheet;
+}
+
+function parseScreenshotUrls(value) {
+  if (Object.prototype.toString.call(value) === '[object Array]') {
+    return uniqueScreenshotUrls(value);
+  }
+  const raw = String(value || '').replace(/^\s+|\s+$/g, '');
+  if (!raw) return [];
+  if (raw.charAt(0) === '[') {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Object.prototype.toString.call(parsed) === '[object Array]') {
+        return uniqueScreenshotUrls(parsed);
+      }
+    } catch (err) {
+      // Fall through to newline parsing.
+    }
+  }
+  return uniqueScreenshotUrls(raw.split(/\r?\n+/));
+}
+
+function uniqueScreenshotUrls(list) {
+  const seen = {};
+  const urls = [];
+  for (let i = 0; i < (list || []).length; i++) {
+    const url = String(list[i] || '').replace(/^\s+|\s+$/g, '');
+    if (!url || seen[url]) continue;
+    seen[url] = true;
+    urls.push(url);
+  }
+  return urls;
+}
+
+function serializeScreenshotUrls(value) {
+  return parseScreenshotUrls(value).join('\n');
+}
+
+function collectScreenshotUploads(payload) {
+  const uploads = [];
+  const src = payload || {};
+  function pushUpload(item) {
+    if (!item) return;
+    if (typeof item === 'string') {
+      const data = String(item).replace(/^\s+|\s+$/g, '');
+      if (data) uploads.push({ data: data, mime: '', fileName: '' });
+      return;
+    }
+    const data = String(item.data || item.screenshotData || item.paymentScreenshotData || '').replace(/^\s+|\s+$/g, '');
+    if (!data) return;
+    uploads.push({
+      data: data,
+      mime: String(item.mime || item.screenshotMime || item.paymentScreenshotMime || ''),
+      fileName: String(item.fileName || item.screenshotFileName || item.paymentScreenshotFileName || ''),
+    });
+  }
+  if (Object.prototype.toString.call(src.screenshots) === '[object Array]') {
+    for (let i = 0; i < src.screenshots.length; i++) pushUpload(src.screenshots[i]);
+  }
+  const single = String(src.screenshotData || src.paymentScreenshotData || '').replace(/^\s+|\s+$/g, '');
+  if (single) {
+    pushUpload({
+      data: single,
+      mime: src.screenshotMime || src.paymentScreenshotMime,
+      fileName: src.screenshotFileName || src.paymentScreenshotFileName,
+    });
+  }
+  return uploads;
+}
+
+function attachScreenshotFields(tx) {
+  const urls = parseScreenshotUrls(
+    tx && tx.screenshotUrls && tx.screenshotUrls.length ? tx.screenshotUrls : tx && tx.screenshotUrl
+  );
+  tx.screenshotUrls = urls;
+  tx.screenshotUrl = urls[0] || '';
+  return tx;
+}
+
+function generateTransactionId() {
+  const stamp = Date.now().toString(36).toUpperCase();
+  const rand = Utilities.getUuid().replace(/-/g, '').slice(0, 6).toUpperCase();
+  return 'TX-' + stamp + '-' + rand;
+}
+
+function roundMoney(value) {
+  return Math.round(Number(value) * 100) / 100;
+}
+
+function isValidIsoDate(value) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value || '').replace(/^\s+|\s+$/g, ''));
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (year < 1900 || year > 2199 || month < 1 || month > 12) return false;
+  const d = new Date(Date.UTC(year, month - 1, day));
+  return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day;
+}
+
+function ddMmYyyyToIso(value) {
+  const raw = String(value || '').replace(/^\s+|\s+$/g, '');
+  if (!raw || raw === '0' || !isValidStartDate(raw)) return '';
+  const match = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(raw);
+  if (!match) return '';
+  return match[3] + '-' + match[2] + '-' + match[1];
+}
+
+function isoToDdMmYyyy(value) {
+  const raw = String(value || '').replace(/^\s+|\s+$/g, '');
+  if (!isValidIsoDate(raw)) return '';
+  const parts = raw.split('-');
+  return parts[2] + '/' + parts[1] + '/' + parts[0];
+}
+
+function todayIsoDate() {
+  return Utilities.formatDate(new Date(), 'Asia/Hong_Kong', 'yyyy-MM-dd');
+}
+
+function normalizeTransactionDate(value) {
+  if (value instanceof Date) {
+    return Utilities.formatDate(value, 'Asia/Hong_Kong', 'yyyy-MM-dd');
+  }
+  const raw = String(value || '').replace(/^\s+|\s+$/g, '');
+  if (!raw) return '';
+  if (isValidIsoDate(raw)) return raw;
+  return ddMmYyyyToIso(raw);
+}
+
+function recordDateToIso(record) {
+  if (!record) return todayIsoDate();
+  const fromStart = ddMmYyyyToIso(record.startDate);
+  if (fromStart) return fromStart;
+  const created = String(record.createdAt || '').replace(/^\s+|\s+$/g, '');
+  if (/^\d{4}-\d{2}-\d{2}/.test(created)) return created.slice(0, 10);
+  return todayIsoDate();
+}
+
+function normalizeTransactionType(value) {
+  const raw = String(value || '').replace(/^\s+|\s+$/g, '');
+  if (TRANSACTION_TYPES.indexOf(raw) !== -1) return raw;
+  const lower = raw.toLowerCase();
+  if (lower === 'initial' || raw === '首付' || raw === '首付补录') return 'Initial';
+  if (lower === 'upgrade' || raw === '升级' || raw === '升级补差') return 'Upgrade';
+  if (lower === 'renewal' || raw === '续费') return 'Renewal';
+  if (lower === 'refund' || raw === '退款') return 'Refund';
+  return '';
+}
+
+function isTruthyFlag(value) {
+  if (value === true || value === 1) return true;
+  const raw = String(value || '')
+    .replace(/^\s+|\s+$/g, '')
+    .toLowerCase();
+  return raw === 'true' || raw === '1' || raw === 'yes' || raw === '是';
+}
+
+function transactionToRow(tx) {
+  return [
+    String(tx.id || ''),
+    String(tx.orderId || ''),
+    String(tx.accountId || ''),
+    String(tx.deliveryEmail || ''),
+    String(tx.type || ''),
+    String(tx.plan || ''),
+    Number(tx.amount) || 0,
+    String(tx.currency || 'CNY'),
+    String(tx.transactionDate || ''),
+    serializeScreenshotUrls(tx.screenshotUrls && tx.screenshotUrls.length ? tx.screenshotUrls : tx.screenshotUrl),
+    String(tx.notes || ''),
+    String(tx.operator || ''),
+    String(tx.createdAt || ''),
+  ];
+}
+
+function rowToTransaction(row) {
+  const amountNum = Number(row && row[6]);
+  return attachScreenshotFields({
+    id: formatCellAsText(row && row[0]).trim(),
+    orderId: formatCellAsText(row && row[1]).trim(),
+    accountId: formatCellAsText(row && row[2]).trim(),
+    deliveryEmail: formatCellAsText(row && row[3]).trim(),
+    type: normalizeTransactionType(row && row[4]) || formatCellAsText(row && row[4]).trim(),
+    plan: formatCellAsText(row && row[5]).trim(),
+    amount: isFinite(amountNum) ? roundMoney(Math.abs(amountNum)) : 0,
+    currency: formatCellAsText(row && row[7]).trim() || 'CNY',
+    transactionDate: normalizeTransactionDate(row && row[8]) || formatCellAsText(row && row[8]).trim(),
+    screenshotUrl: String(row && row[9] != null ? row[9] : '').replace(/^\s+|\s+$/g, ''),
+    notes: formatCellAsText(row && row[10]).trim(),
+    operator: formatCellAsText(row && row[11]).trim(),
+    createdAt: formatCellAsText(row && row[12]).trim(),
+    synthetic: false,
+  });
+}
+
+function listTransactions(orderId) {
+  const sheet = ensureTransactionsSheet();
+  const lastRow = sheet.getLastRow();
+  if (lastRow <= 1) return [];
+  const rows = sheet.getRange(2, 1, lastRow - 1, TRANSACTION_HEADERS.length).getValues();
+  const target = String(orderId || '').replace(/^\s+|\s+$/g, '');
+  const list = [];
+  for (let i = 0; i < rows.length; i++) {
+    if (!formatCellAsText(rows[i][0]).trim()) continue;
+    const tx = rowToTransaction(rows[i]);
+    if (target && tx.orderId !== target) continue;
+    list.push(tx);
+  }
+  return list;
+}
+
+function findTransactionById(id) {
+  const target = String(id || '').replace(/^\s+|\s+$/g, '');
+  if (!target) return null;
+  const list = listTransactions('');
+  for (let i = 0; i < list.length; i++) {
+    if (list[i].id === target) return list[i];
+  }
+  return null;
+}
+
+function hasInitialTransaction(transactions, orderId) {
+  const target = String(orderId || '').replace(/^\s+|\s+$/g, '');
+  for (let i = 0; i < (transactions || []).length; i++) {
+    const tx = transactions[i];
+    if (String(tx.orderId || '').trim() === target && tx.type === 'Initial' && !tx.synthetic) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function sortTransactionsChronologically(list) {
+  const next = (list || []).slice();
+  next.sort(function (a, b) {
+    const dateCmp = String(a.transactionDate || '').localeCompare(String(b.transactionDate || ''));
+    if (dateCmp !== 0) return dateCmp;
+    return String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
+  });
+  return next;
+}
+
+function buildBaselineInitial(record) {
+  if (!record || record.paid !== '是') return null;
+  return {
+    id: 'BASELINE-' + record.id,
+    orderId: record.id,
+    accountId: record.accountId || '',
+    deliveryEmail: record.deliveryEmail || '',
+    type: 'Initial',
+    plan: record.planDetail || record.plan || '',
+    amount: roundMoney(record.price || 0),
+    currency: record.currency || 'CNY',
+    transactionDate: recordDateToIso(record),
+    screenshotUrl: record.paymentScreenshot || '',
+    screenshotUrls: parseScreenshotUrls(record.paymentScreenshot || ''),
+    notes: '订单原始收款（尚未写入 Transactions）',
+    operator: '',
+    createdAt: record.createdAt || '',
+    synthetic: true,
+  };
+}
+
+function buildOrderTimeline(record, transactions) {
+  const orderTx = [];
+  const target = record ? String(record.id || '').trim() : '';
+  for (let i = 0; i < (transactions || []).length; i++) {
+    if (String(transactions[i].orderId || '').trim() === target) orderTx.push(transactions[i]);
+  }
+  const timeline = [];
+  if (record && !hasInitialTransaction(orderTx, record.id)) {
+    const baseline = buildBaselineInitial(record);
+    if (baseline) timeline.push(baseline);
+  }
+  for (let i = 0; i < orderTx.length; i++) {
+    const copy = {};
+    const keys = Object.keys(orderTx[i]);
+    for (let k = 0; k < keys.length; k++) copy[keys[k]] = orderTx[i][keys[k]];
+    copy.synthetic = false;
+    timeline.push(copy);
+  }
+  return sortTransactionsChronologically(timeline);
+}
+
+function computeOrderTotals(record, transactions) {
+  const timeline = record
+    ? buildOrderTimeline(record, transactions)
+    : sortTransactionsChronologically(transactions || []);
+  let totalPaid = 0;
+  let totalRefunded = 0;
+  for (let i = 0; i < timeline.length; i++) {
+    const tx = timeline[i];
+    const amount = roundMoney(Math.abs(Number(tx.amount) || 0));
+    if (tx.type === 'Refund') totalRefunded = roundMoney(totalRefunded + amount);
+    else if (tx.type === 'Initial' || tx.type === 'Upgrade' || tx.type === 'Renewal') {
+      totalPaid = roundMoney(totalPaid + amount);
+    }
+  }
+  return {
+    totalPaid: totalPaid,
+    totalRefunded: totalRefunded,
+    netReceived: roundMoney(totalPaid - totalRefunded),
+    timeline: timeline,
+  };
+}
+
+function computeLedgerSummaries(records, transactions) {
+  const summaries = {};
+  for (let i = 0; i < (records || []).length; i++) {
+    const record = records[i];
+    if (!record || !record.id) continue;
+    const totals = computeOrderTotals(record, transactions);
+    summaries[record.id] = {
+      totalPaid: totals.totalPaid,
+      totalRefunded: totals.totalRefunded,
+      netReceived: totals.netReceived,
+      hasRefund: totals.totalRefunded > 0,
+      transactionCount: totals.timeline.length,
+    };
+  }
+  return summaries;
+}
+
+function getTransactionsPayload(orderId) {
+  const records = listRecords();
+  const all = listTransactions('');
+  const target = String(orderId || '').replace(/^\s+|\s+$/g, '');
+  const transactions = target ? listTransactions(target) : all;
+  const payload = {
+    ok: true,
+    transactions: transactions,
+    summaries: computeLedgerSummaries(records, all),
+  };
+  if (target) {
+    let record = null;
+    for (let i = 0; i < records.length; i++) {
+      if (records[i].id === target) {
+        record = records[i];
+        break;
+      }
+    }
+    const totals = computeOrderTotals(record, transactions);
+    payload.record = record;
+    payload.timeline = totals.timeline;
+    payload.totalPaid = totals.totalPaid;
+    payload.totalRefunded = totals.totalRefunded;
+    payload.netReceived = totals.netReceived;
+  }
+  return payload;
+}
+
+function validateTransactionInput(payload, existingScreenshot) {
+  const errors = {};
+  const orderId = String(payload && payload.orderId !== undefined ? payload.orderId : '').replace(/^\s+|\s+$/g, '');
+  if (!orderId) errors.orderId = '请指定订单 ID';
+
+  const type = normalizeTransactionType(payload && payload.type);
+  if (!type) errors.type = '请选择流水类型：首付 / 升级 / 续费 / 退款';
+
+  const plan = String(payload && payload.plan !== undefined ? payload.plan : '').replace(/^\s+|\s+$/g, '');
+  if (plan.length > 80) errors.plan = '计划名称最多 80 个字符';
+
+  let amount = 0;
+  const rawAmount = payload ? payload.amount : '';
+  if (rawAmount === '' || rawAmount === null || rawAmount === undefined) {
+    errors.amount = '请填写金额';
+  } else {
+    const parsed = Number(rawAmount);
+    if (!isFinite(parsed) || parsed < 0) {
+      errors.amount = '金额需为大于或等于 0 的数字（退款也请填正数）';
+    } else {
+      amount = roundMoney(parsed);
+    }
+  }
+
+  const currency =
+    String(payload && payload.currency !== undefined ? payload.currency : 'CNY')
+      .replace(/^\s+|\s+$/g, '')
+      .toUpperCase() || 'CNY';
+
+  const transactionDate = normalizeTransactionDate(
+    payload && (payload.transactionDate || payload.date)
+  );
+  if (!transactionDate) errors.transactionDate = '交易日期需为 YYYY-MM-DD';
+
+  const notes = String(payload && payload.notes !== undefined ? payload.notes : '').replace(/^\s+|\s+$/g, '');
+  if (notes.length > 500) errors.notes = '备注最多 500 个字符';
+
+  const screenshotUrls = parseScreenshotUrls(
+    payload && (payload.screenshotUrls || payload.screenshotUrl || payload.paymentScreenshot)
+      ? payload.screenshotUrls || payload.screenshotUrl || payload.paymentScreenshot
+      : ''
+  );
+  for (let i = 0; i < screenshotUrls.length; i++) {
+    if (!isSafePaymentScreenshotUrl(screenshotUrls[i])) {
+      errors.screenshotUrl = '截图链接无效';
+      break;
+    }
+  }
+
+  const screenshots = collectScreenshotUploads(payload || {});
+  const appendScreenshots = isTruthyFlag(payload && payload.appendScreenshots);
+  const existingCount = parseScreenshotUrls(existingScreenshot).length;
+  if (screenshots.length + (appendScreenshots ? existingCount : screenshotUrls.length) > 8) {
+    errors.screenshotUrl = '每笔流水最多 8 张截图';
+  }
+  for (let i = 0; i < screenshots.length; i++) {
+    if (screenshots[i].data.length > 3600000) {
+      errors.screenshotUrl = '截图过大，请压缩后再上传';
+      break;
+    }
+  }
+
+  const syncParent = isTruthyFlag(payload && payload.syncParent);
+  const syncPlanDetail = String(
+    payload && (payload.syncPlanDetail || payload.planDetail)
+      ? payload.syncPlanDetail || payload.planDetail
+      : ''
+  ).replace(/^\s+|\s+$/g, '');
+  const syncNextRenewalDate = String(
+    payload && payload.syncNextRenewalDate !== undefined ? payload.syncNextRenewalDate : ''
+  ).replace(/^\s+|\s+$/g, '');
+  if (syncParent) {
+    if (type !== 'Upgrade' && type !== 'Renewal') {
+      errors.syncParent = '只有升级或续费可以同步更新订单';
+    }
+    if (syncNextRenewalDate && !isValidStartDate(syncNextRenewalDate)) {
+      errors.syncNextRenewalDate = '下次续费时间格式需为 DD/MM/YYYY 或 0';
+    }
+  }
+
+  const keys = Object.keys(errors);
+  if (keys.length > 0) {
+    return { ok: false, errors: errors, message: errors[keys[0]] };
+  }
+
+  return {
+    ok: true,
+    data: {
+      orderId: orderId,
+      type: type,
+      plan: plan,
+      amount: amount,
+      currency: currency,
+      transactionDate: transactionDate,
+      notes: notes,
+      screenshotUrl: screenshotUrls[0] || '',
+      screenshotUrls: screenshotUrls,
+      screenshots: screenshots,
+      screenshotData: screenshots[0] ? screenshots[0].data : '',
+      screenshotMime: screenshots[0] ? screenshots[0].mime : '',
+      screenshotFileName: screenshots[0] ? screenshots[0].fileName : '',
+      appendScreenshots: appendScreenshots,
+      syncParent: syncParent,
+      syncPlanDetail: syncParent && type === 'Upgrade' ? syncPlanDetail || plan : '',
+      syncNextRenewalDate: syncParent ? syncNextRenewalDate : '',
+      existingScreenshot: String(existingScreenshot || ''),
+    },
+  };
+}
+
+function resolveTransactionScreenshots(data, record, transactionId, existingUrl) {
+  const kept = data && data.appendScreenshots
+    ? parseScreenshotUrls(existingUrl)
+    : parseScreenshotUrls(
+        data && data.screenshotUrls && data.screenshotUrls.length
+          ? data.screenshotUrls
+          : (data && data.screenshotUrl) || existingUrl
+      );
+  const uploaded = [];
+  const shots = (data && data.screenshots) || [];
+  for (let i = 0; i < shots.length; i++) {
+    const saved = savePaymentScreenshotFile(
+      {
+        paymentScreenshotData: shots[i].data,
+        paymentScreenshotMime: shots[i].mime,
+        email: record.email,
+        plan: record.plan,
+        planDetail: (data && data.plan) || record.planDetail,
+        startDate: isoToDdMmYyyy(data && data.transactionDate) || record.startDate,
+      },
+      transactionId,
+      String((data && data.type) || '').toLowerCase()
+    );
+    if (!saved.ok) return saved;
+    if (saved.url) uploaded.push(saved.url);
+  }
+  const urls = parseScreenshotUrls(kept.concat(uploaded));
+  return { ok: true, urls: urls, url: urls[0] || '' };
+}
+
+function writeTransactionRow(sheet, rowIndex, tx) {
+  const range = sheet.getRange(rowIndex, 1, 1, TRANSACTION_HEADERS.length);
+  range.setNumberFormats([['@', '@', '@', '@', '@', '@', '0.##', '@', '@', '@', '@', '@', '@']]);
+  range.setValues([transactionToRow(tx)]);
+}
+
+function maybeLogInitialTransaction(record, actor) {
+  if (!record || record.paid !== '是') return null;
+  const existing = listTransactions(record.id);
+  if (hasInitialTransaction(existing, record.id)) return null;
+  const tx = {
+    id: generateTransactionId(),
+    orderId: record.id,
+    accountId: record.accountId || '',
+    deliveryEmail: record.deliveryEmail || '',
+    type: 'Initial',
+    plan: record.planDetail || record.plan || '',
+    amount: roundMoney(record.price || 0),
+    currency: record.currency || 'CNY',
+    transactionDate: recordDateToIso(record),
+    screenshotUrl: record.paymentScreenshot || '',
+    screenshotUrls: parseScreenshotUrls(record.paymentScreenshot || ''),
+    notes: '订单首付',
+    operator: actor || record.updatedBy || '',
+    createdAt: new Date().toISOString(),
+  };
+  const sheet = ensureTransactionsSheet();
+  const nextRow = Math.max(sheet.getLastRow() + 1, 2);
+  writeTransactionRow(sheet, nextRow, tx);
+  return tx;
+}
+
+function syncParentOrderFromTransaction(record, data, actor) {
+  if (!record || !data || !data.syncParent) return record;
+  if (data.type !== 'Upgrade' && data.type !== 'Renewal') return record;
+  const nextPlanDetail =
+    data.type === 'Upgrade' && data.syncPlanDetail ? data.syncPlanDetail : record.planDetail;
+  const nextRenewal = data.syncNextRenewalDate ? data.syncNextRenewalDate : record.nextRenewalDate;
+  if (nextPlanDetail === record.planDetail && nextRenewal === record.nextRenewalDate) {
+    return record;
+  }
+  const sheet = ensureRecordsSheet();
+  const packed = readRecordRows(sheet);
+  let foundIdx = -1;
+  for (let i = 0; i < packed.coreRows.length; i++) {
+    if (String(packed.coreRows[i][0] || '').trim() === String(record.id || '').trim()) {
+      foundIdx = i;
+      break;
+    }
+  }
+  if (foundIdx === -1) return record;
+  const updated = {
+    id: record.id,
+    name: record.name,
+    email: record.email,
+    wechat: record.wechat,
+    telegram: record.telegram,
+    phone: record.phone,
+    plan: record.plan,
+    planDetail: nextPlanDetail,
+    price: record.price,
+    currency: record.currency,
+    paid: record.paid,
+    delivered: record.delivered,
+    deliveryEmail: record.deliveryEmail,
+    accountStatus: record.accountStatus,
+    startDate: record.startDate,
+    nextRenewalDate: nextRenewal,
+    warrantyTier: record.warrantyTier || '',
+    paymentScreenshot: record.paymentScreenshot || '',
+    createdAt: record.createdAt,
+    updatedAt: new Date().toISOString(),
+    updatedBy: actor || record.updatedBy || '',
+    accountId: record.accountId || '',
+  };
+  writeRecordRow(sheet, foundIdx + 2, updated);
+  return updated;
+}
+
+function addTransaction(payload, actor) {
+  const validated = validateTransactionInput(payload || {}, '');
+  if (!validated.ok) {
+    return { ok: false, status: 400, message: validated.message, errors: validated.errors };
+  }
+  const record = findRecordById(validated.data.orderId);
+  if (!record) {
+    return { ok: false, status: 404, message: '未找到对应订单。' };
+  }
+  const existingTx = listTransactions(record.id);
+  if (validated.data.type === 'Initial' && hasInitialTransaction(existingTx, record.id)) {
+    return { ok: false, status: 409, message: '该订单已有首付流水，请勿重复补录。' };
+  }
+  const transactionId = generateTransactionId();
+  const screenshot = resolveTransactionScreenshots(validated.data, record, transactionId, '');
+  if (!screenshot.ok) {
+    return {
+      ok: false,
+      status: 400,
+      message: screenshot.message,
+      errors: { screenshotUrl: screenshot.message },
+    };
+  }
+  const tx = attachScreenshotFields({
+    id: transactionId,
+    orderId: record.id,
+    accountId: record.accountId || '',
+    deliveryEmail: record.deliveryEmail || '',
+    type: validated.data.type,
+    plan: validated.data.plan || record.planDetail || record.plan || '',
+    amount: validated.data.amount,
+    currency: validated.data.currency || record.currency || 'CNY',
+    transactionDate: validated.data.transactionDate,
+    screenshotUrl: serializeScreenshotUrls(screenshot.urls),
+    screenshotUrls: screenshot.urls,
+    notes: validated.data.notes || '',
+    operator: actor || '',
+    createdAt: new Date().toISOString(),
+  });
+  const sheet = ensureTransactionsSheet();
+  const nextRow = Math.max(sheet.getLastRow() + 1, 2);
+  writeTransactionRow(sheet, nextRow, tx);
+  const updatedRecord = syncParentOrderFromTransaction(record, validated.data, actor);
+  const orderTx = listTransactions(record.id);
+  const totals = computeOrderTotals(updatedRecord, orderTx);
+  return {
+    ok: true,
+    transaction: tx,
+    record: updatedRecord,
+    timeline: totals.timeline,
+    totalPaid: totals.totalPaid,
+    totalRefunded: totals.totalRefunded,
+    netReceived: totals.netReceived,
+    message: '已记入流水',
+  };
+}
+
+function updateTransactionRow(id, payload, actor) {
+  const existing = findTransactionById(id);
+  if (!existing) {
+    return { ok: false, status: 404, message: '未找到该条流水。' };
+  }
+  const merged = {};
+  const src = existing;
+  const keys = Object.keys(src);
+  for (let i = 0; i < keys.length; i++) merged[keys[i]] = src[keys[i]];
+  const incoming = payload || {};
+  const incomingKeys = Object.keys(incoming);
+  for (let i = 0; i < incomingKeys.length; i++) merged[incomingKeys[i]] = incoming[incomingKeys[i]];
+  merged.orderId = existing.orderId;
+  const validated = validateTransactionInput(
+    merged,
+    serializeScreenshotUrls(existing.screenshotUrls || existing.screenshotUrl || '')
+  );
+  if (!validated.ok) {
+    return { ok: false, status: 400, message: validated.message, errors: validated.errors };
+  }
+  const record = findRecordById(existing.orderId);
+  if (!record) {
+    return { ok: false, status: 404, message: '未找到对应订单。' };
+  }
+  const screenshot = resolveTransactionScreenshots(
+    validated.data,
+    record,
+    existing.id,
+    serializeScreenshotUrls(existing.screenshotUrls || existing.screenshotUrl || '')
+  );
+  if (!screenshot.ok) {
+    return {
+      ok: false,
+      status: 400,
+      message: screenshot.message,
+      errors: { screenshotUrl: screenshot.message },
+    };
+  }
+  const updated = attachScreenshotFields({
+    id: existing.id,
+    orderId: existing.orderId,
+    accountId: existing.accountId || record.accountId || '',
+    deliveryEmail: existing.deliveryEmail || record.deliveryEmail || '',
+    type: validated.data.type,
+    plan: validated.data.plan || existing.plan || '',
+    amount: validated.data.amount,
+    currency: validated.data.currency || existing.currency || 'CNY',
+    transactionDate: validated.data.transactionDate,
+    screenshotUrl: serializeScreenshotUrls(screenshot.urls),
+    screenshotUrls: screenshot.urls,
+    notes: validated.data.notes || '',
+    operator: actor || existing.operator || '',
+    createdAt: existing.createdAt,
+  });
+  const sheet = ensureTransactionsSheet();
+  const lastRow = sheet.getLastRow();
+  if (lastRow <= 1) return { ok: false, status: 404, message: '未找到该条流水。' };
+  const ids = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
+  let foundIdx = -1;
+  for (let i = 0; i < ids.length; i++) {
+    if (String(ids[i][0] || '').trim() === String(id || '').trim()) {
+      foundIdx = i;
+      break;
+    }
+  }
+  if (foundIdx === -1) return { ok: false, status: 404, message: '未找到该条流水。' };
+  writeTransactionRow(sheet, foundIdx + 2, updated);
+  return { ok: true, transaction: updated, message: '已更新流水' };
+}
+
+function deleteTransactionRow(id) {
+  const sheet = ensureTransactionsSheet();
+  const lastRow = sheet.getLastRow();
+  if (lastRow <= 1) return false;
+  const ids = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
+  for (let i = 0; i < ids.length; i++) {
+    if (String(ids[i][0] || '').trim() === String(id || '').trim()) {
+      sheet.deleteRow(i + 2);
+      return true;
+    }
+  }
+  return false;
 }

@@ -23,7 +23,31 @@
 | AA | `Warranty Tier` | 存 `Yes`（前端显示「包退款」）或 `No`（前端显示「不退款」）；旧记录可为空 |
 | AB | `Payment Screenshot` | 最新一张收款截图的 Google Drive 文件链接；未上传则为空 |
 
-创建/更新记录时，Apps Script 会分别写入 `A:S` 与 `AA:AB`，不会触碰 `T:Z`。表头初始化也只更新 `A1:S1` 与 `AA1:AB1`。
+创建/更新记录时，Apps Script 会分别写入 `A:S` 与 `AA:AB`，不会触碰 `T:Z`。表头初始化也只更新 `A1:S1` 与 `AA1:AB1`。账号 ID 只从列 `T` 读取，用于流水关联。
+
+## Transactions 收支流水
+
+`GoodSirRecords` 仍然是每个已交付账号一行。升级补差、续费、退款和首付补录记在独立的 `Transactions` 标签页（`A:M`）：
+
+| 列 | 字段 |
+| --- | --- |
+| A | `Transaction ID`（如 `TX-...`） |
+| B | `Order ID`（对应 `GoodSirRecords` 列 A） |
+| C | `Account ID`（对应列 T，只读复制） |
+| D | `Delivery Email` |
+| E | `Type`（`Initial` / `Upgrade` / `Renewal` / `Refund`） |
+| F | `Plan` |
+| G | `Amount`（一律存正数；退款由 Type 决定从实收中扣减） |
+| H | `Currency`（默认 `CNY`） |
+| I | `Transaction Date`（`YYYY-MM-DD`） |
+| J | `Screenshot URLs`（可多张；多条链接用换行分隔，旧的单条 URL 仍可读取） |
+| K | `Notes` |
+| L | `Operator` |
+| M | `Created At` |
+
+旧订单如果还没有 `Initial` 流水，界面会把原订单的 `方案价格` 与收款截图当作首付基线来计算累计收款 / 累计退款 / 实收净额，避免重复记账。新登记且已支付的订单会自动写入一笔 `Initial`。
+
+一笔流水（尤其是退款或 reseller 结算）可以附带多张聊天/转账截图。列 `J` 用换行保存多个 Drive 链接；之后若补来转账截图，可在流水时间线里「追加截图」。
 
 ## 收款截图文件夹结构
 
@@ -45,7 +69,7 @@ GoodSir Payment Screenshots/
 
 ## 组织仓库部署步骤
 
-1. **配置 Google Sheet Apps Script（v13）**
+1. **配置 Google Sheet Apps Script（v14）**
    - 打开你的 Google Sheet → **扩展程序 → Apps Script**，将 [google-apps-script/Code.gs](./google-apps-script/Code.gs) 粘贴覆盖并保存。
    - 点击左侧齿轮 **项目设置（Project Settings）→ 脚本属性（Script Properties）→ 添加脚本属性**：
      - 属性名：`ADMIN_ACCOUNTS`
@@ -60,7 +84,7 @@ GoodSir Payment Screenshots/
    - 进入 **Settings → Pages → Build and deployment → Source** 选择 **GitHub Actions**。
    - 推送代码到 `main` 分支（或在 Actions 页面点 Run workflow），约 1 分钟自动上线！
 
-更新 Apps Script 后必须重新部署新版本，否则线上仍会运行旧脚本，Warranty Tier 与收款截图不会写入表格，Pricing 按钮也无法读取最新官方定价。
+更新 Apps Script 后必须重新部署新版本，否则线上仍会运行旧脚本，Warranty Tier、收款截图、Pricing 与 Transactions 流水都不会生效。
 
 ## Pricing 官方销售定价
 
@@ -79,4 +103,4 @@ npm run build:pages  # 本地构建静态 PWA 到 dist/
 npm test             # 运行自动化测试
 ```
 
-本地模式下，收款截图保存在 `data/screenshots/<buyer-email>/<plan>/`，文件名同样以 `YYYY-MM` 开头，并通过登录后的 `/uploads/screenshots/...` 查看。路径会做安全化处理，防止目录穿越。
+本地模式下，收款截图保存在 `data/screenshots/<buyer-email>/<plan>/`，文件名同样以 `YYYY-MM` 开头，并通过登录后的 `/uploads/screenshots/...` 查看。路径会做安全化处理，防止目录穿越。流水截图使用同一目录结构，文件名带类型后缀，例如 `YYYY-MM-upgrade_...`、`YYYY-MM-refund_...`。本地流水保存在 `data/transactions.json`。

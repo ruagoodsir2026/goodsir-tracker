@@ -23,12 +23,15 @@ const { AppsScriptStore } = require('../lib/appsScriptStore');
 const {
   decodeScreenshotPayload,
   LocalScreenshotStore,
-  buyerEmailFolderName,
-  planFolderName,
+  deliveryEmailFolderName,
+  unassignedOrderFolderName,
   billingMonthKey,
   currentBillingMonth,
   isSafeScreenshotRelativePath,
   screenshotRelativePathFromUrl,
+  buildScreenshotRelativePath,
+  screenshotPlanToken,
+  buildScreenshotFileName,
 } = require('../lib/screenshots');
 const { parsePricingSheetValues, buildLocalPreviewPricing } = require('../lib/pricing');
 
@@ -362,12 +365,21 @@ test('Apps Script source writes AA:AB and never writes GoodSirRecords columns T:
   assert.match(src, /已支付订单必须上传收款截图/);
   assert.match(src, /existingPaymentScreenshot/);
   assert.match(src, /requirePaymentScreenshot: false/);
-  assert.match(src, /unknown-email/);
-  assert.match(src, /unspecified-plan/);
+  assert.match(src, /deliveryEmailFolderName/);
+  assert.match(src, /unassigned/);
+  assert.match(src, /https:\/\/www\.googleapis\.com\/auth\/spreadsheets/);
+  assert.match(src, /https:\/\/www\.googleapis\.com\/auth\/drive/);
   assert.match(src, /Asia\/Hong_Kong/);
   assert.match(src, /getOrCreateChildFolder/);
   assert.match(src, /parent\.getFoldersByName\(name\)/);
   assert.match(src, /DriveApp\.Access\.PRIVATE, DriveApp\.Permission\.NONE/);
+  const manifest = JSON.parse(
+    fs.readFileSync(path.join(__dirname, '..', 'google-apps-script', 'appsscript.json'), 'utf8')
+  );
+  assert.deepEqual(manifest.oauthScopes, [
+    'https://www.googleapis.com/auth/spreadsheets',
+    'https://www.googleapis.com/auth/drive',
+  ]);
   assert.doesNotMatch(src, /setTrashed/);
   assert.doesNotMatch(src, /\.removeFile\(/);
   assert.match(src, /action === 'getPricing'/);
@@ -377,28 +389,84 @@ test('Apps Script source writes AA:AB and never writes GoodSirRecords columns T:
 });
 
 test('Screenshot folder names, billing month, and nested paths are sanitized', () => {
-  assert.equal(buyerEmailFolderName('Buyer.Plus+tag@Example.COM'), 'buyer.plus+tag@example.com');
-  assert.equal(buyerEmailFolderName(''), 'unknown-email');
-  assert.equal(buyerEmailFolderName('   '), 'unknown-email');
-  assert.equal(buyerEmailFolderName('../../etc/passwd'), 'etc-passwd');
-  assert.equal(planFolderName('Claude', 'Max'), 'Claude - Max');
-  assert.equal(planFolderName('Claude', 'Pro'), 'Claude - Pro');
-  assert.equal(planFolderName('ChatGPT', 'Plus'), 'ChatGPT - Plus');
-  assert.equal(planFolderName('Gemini', 'Ultra 5X'), 'Gemini - Ultra 5X');
-  assert.equal(planFolderName('TBD', ''), 'TBD');
-  assert.equal(planFolderName('', ''), 'unspecified-plan');
-  const sanitizedPlan = planFolderName('../Claude', 'Max/../../x');
-  assert.equal(sanitizedPlan.includes('..'), false);
-  assert.equal(sanitizedPlan.includes('/'), false);
-  assert.equal(sanitizedPlan.includes('\\'), false);
+  assert.equal(deliveryEmailFolderName('TanaidChristine1@Gmail.COM'), 'tanaidchristine1@gmail.com');
+  assert.equal(deliveryEmailFolderName('Buyer.Plus+tag@Example.COM'), 'buyer.plus+tag@example.com');
+  assert.equal(deliveryEmailFolderName(''), '');
+  assert.equal(deliveryEmailFolderName('   '), '');
+  assert.equal(deliveryEmailFolderName('../../etc/passwd'), 'etc-passwd');
+  assert.equal(unassignedOrderFolderName('GS-NEST-1'), 'GS-NEST-1');
+  assert.equal(unassignedOrderFolderName(''), 'unknown-order');
+  assert.equal(unassignedOrderFolderName('../GS-1'), 'GS-1');
   assert.equal(billingMonthKey('09/12/2026'), '2026-12');
   assert.equal(billingMonthKey('0'), currentBillingMonth());
   assert.equal(billingMonthKey(''), currentBillingMonth());
 
+  assert.equal(screenshotPlanToken('Max'), 'Max');
+  assert.equal(screenshotPlanToken('Ultra 5X'), 'Ultra-5X');
+  assert.equal(screenshotPlanToken('Pro 100'), 'Pro-100');
+  assert.equal(screenshotPlanToken(''), '');
+  assert.equal(screenshotPlanToken('   '), '');
+  assert.equal(
+    buildScreenshotFileName({
+      startDate: '09/12/2026',
+      recordId: 'TX-1',
+      ext: 'png',
+      timestamp: 1,
+      rand: 'abcd',
+      kind: 'initial',
+      plan: 'Max',
+    }),
+    '2026-12-initial-Max_TX-1_1_abcd.png'
+  );
+  assert.equal(
+    buildScreenshotFileName({
+      startDate: '10/12/2026',
+      recordId: 'TX-2',
+      ext: 'png',
+      timestamp: 2,
+      rand: 'efgh',
+      kind: 'upgrade',
+      plan: '',
+    }),
+    '2026-12-upgrade_TX-2_2_efgh.png'
+  );
+
+  const deliveredPath = buildScreenshotRelativePath(
+    {
+      deliveryEmail: ' TanaidChristine1@Gmail.COM ',
+      plan: 'Claude',
+      planDetail: 'Max',
+      startDate: '09/12/2026',
+    },
+    { recordId: 'GS-1', ext: 'png', kind: 'initial' }
+  );
+  assert.match(deliveredPath, /^tanaidchristine1@gmail\.com\/2026-12-initial-Max_GS-1_\d+_[a-f0-9]+\.png$/);
+
+  const fallbackPath = buildScreenshotRelativePath(
+    {
+      deliveryEmail: '',
+      id: 'GS-EMPTY-1',
+      startDate: '09/12/2026',
+    },
+    { recordId: 'GS-EMPTY-1', ext: 'png' }
+  );
+  assert.match(fallbackPath, /^unassigned\/GS-EMPTY-1\/2026-12_GS-EMPTY-1_\d+_[a-f0-9]+\.png$/);
+
+  assert.equal(
+    isSafeScreenshotRelativePath('tanaidchristine1@gmail.com/2026-12_GS-1_1_abcd.png'),
+    true
+  );
+  assert.equal(isSafeScreenshotRelativePath('unassigned/GS-1/2026-12_GS-1_1_abcd.png'), true);
   assert.equal(isSafeScreenshotRelativePath('shot@example.com/Claude - Pro/2026-12_GS-1_1_abcd.png'), true);
   assert.equal(isSafeScreenshotRelativePath('../secret.png'), false);
   assert.equal(isSafeScreenshotRelativePath('shot@example.com/../../etc/passwd'), false);
   assert.equal(isSafeScreenshotRelativePath('shot@example.com/Claude - Pro/../../x.png'), false);
+  assert.equal(
+    isSafePaymentScreenshotUrl(
+      '/uploads/screenshots/tanaidchristine1%40gmail.com/2026-12_GS-1_1_abcd.png'
+    ),
+    true
+  );
   assert.equal(
     isSafePaymentScreenshotUrl(
       '/uploads/screenshots/shot%40example.com/Claude%20-%20Pro/2026-12_GS-1_1_abcd.png'
@@ -409,13 +477,19 @@ test('Screenshot folder names, billing month, and nested paths are sanitized', (
   assert.equal(isSafePaymentScreenshotUrl('/uploads/screenshots/shot@example.com/../../x.png'), false);
   assert.equal(
     screenshotRelativePathFromUrl(
+      '/uploads/screenshots/tanaidchristine1%40gmail.com/2026-12_GS-1_1_abcd.png'
+    ),
+    'tanaidchristine1@gmail.com/2026-12_GS-1_1_abcd.png'
+  );
+  assert.equal(
+    screenshotRelativePathFromUrl(
       '/uploads/screenshots/shot%40example.com/Claude%20-%20Pro/2026-12_GS-1_1_abcd.png'
     ),
     'shot@example.com/Claude - Pro/2026-12_GS-1_1_abcd.png'
   );
 });
 
-test('Local screenshot store writes nested buyer/plan/month files and blocks path traversal', () => {
+test('Local screenshot store writes delivery-email folders and unassigned fallback', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'goodsir-shots-'));
   try {
     const store = new LocalScreenshotStore(dir);
@@ -424,15 +498,16 @@ test('Local screenshot store writes nested buyer/plan/month files and blocks pat
         paymentScreenshotData: TINY_PNG_BASE64,
         paymentScreenshotMime: 'image/png',
         email: 'Nested.Buyer@Example.COM',
+        deliveryEmail: 'TanaidChristine1@Gmail.COM',
         plan: 'Claude',
         planDetail: 'Max',
         startDate: '09/12/2026',
       },
-      { recordId: 'GS-NEST-1' }
+      { recordId: 'GS-NEST-1', kind: 'initial' }
     );
     assert.match(
       url,
-      /^\/uploads\/screenshots\/nested\.buyer%40example\.com\/Claude%20-%20Max\/2026-12_GS-NEST-1_\d+_[a-f0-9]+\.png$/
+      /^\/uploads\/screenshots\/tanaidchristine1%40gmail\.com\/2026-12-initial-Max_GS-NEST-1_\d+_[a-f0-9]+\.png$/
     );
 
     const relativePath = screenshotRelativePathFromUrl(url);
@@ -440,17 +515,32 @@ test('Local screenshot store writes nested buyer/plan/month files and blocks pat
     assert.ok(savedPath);
     assert.equal(
       path.relative(dir, savedPath),
-      path.join('nested.buyer@example.com', 'Claude - Max', path.basename(savedPath))
+      path.join('tanaidchristine1@gmail.com', path.basename(savedPath))
     );
-    assert.match(path.basename(savedPath), /^2026-12_GS-NEST-1_\d+_[a-f0-9]+\.png$/);
+    assert.match(path.basename(savedPath), /^2026-12-initial-Max_GS-NEST-1_\d+_[a-f0-9]+\.png$/);
+
+    const fallbackUrl = store.save(
+      {
+        paymentScreenshotData: TINY_PNG_BASE64,
+        paymentScreenshotMime: 'image/png',
+        email: 'undelivered@example.com',
+        deliveryEmail: '',
+        id: 'GS-EMPTY-1',
+        startDate: '09/12/2026',
+      },
+      { recordId: 'GS-EMPTY-1' }
+    );
+    assert.match(
+      fallbackUrl,
+      /^\/uploads\/screenshots\/unassigned\/GS-EMPTY-1\/2026-12_GS-EMPTY-1_\d+_[a-f0-9]+\.png$/
+    );
+    assert.ok(store.resolveFile(screenshotRelativePathFromUrl(fallbackUrl)));
 
     const traversalUrl = store.save(
       {
         paymentScreenshotData: TINY_PNG_BASE64,
         paymentScreenshotMime: 'image/png',
-        email: '../../outside@example.com',
-        plan: '../Claude',
-        planDetail: 'Max/../../x',
+        deliveryEmail: '../../outside@example.com',
         startDate: '0',
       },
       { recordId: 'GS-TRAV-1' }
@@ -459,25 +549,31 @@ test('Local screenshot store writes nested buyer/plan/month files and blocks pat
     assert.ok(traversalPath);
     assert.ok(traversalPath.startsWith(path.resolve(dir) + path.sep));
     assert.equal(store.resolveFile('../outside.png'), null);
-    assert.equal(store.resolveFile('nested.buyer@example.com/../../etc/passwd'), null);
+    assert.equal(store.resolveFile('tanaidchristine1@gmail.com/../../etc/passwd'), null);
 
-    const firstFiles = fs.readdirSync(path.join(dir, 'nested.buyer@example.com', 'Claude - Max'));
+    const firstFiles = fs.readdirSync(path.join(dir, 'tanaidchristine1@gmail.com'));
     const secondUrl = store.save(
       {
         paymentScreenshotData: TINY_PNG_BASE64,
         paymentScreenshotMime: 'image/png',
-        email: 'Nested.Buyer@Example.COM',
+        deliveryEmail: 'TanaidChristine1@Gmail.COM',
         plan: 'Claude',
-        planDetail: 'Max',
+        planDetail: 'Ultra',
         startDate: '09/01/2027',
       },
-      { recordId: 'GS-NEST-1' }
+      { recordId: 'GS-NEST-1', kind: 'initial' }
     );
-    const laterFiles = fs.readdirSync(path.join(dir, 'nested.buyer@example.com', 'Claude - Max'));
+    const laterFiles = fs.readdirSync(path.join(dir, 'tanaidchristine1@gmail.com'));
     assert.equal(laterFiles.length, firstFiles.length + 1);
     assert.ok(store.resolveFile(screenshotRelativePathFromUrl(url)));
     assert.ok(store.resolveFile(screenshotRelativePathFromUrl(secondUrl)));
-    assert.match(path.basename(screenshotRelativePathFromUrl(secondUrl)), /^2027-01_/);
+    assert.match(path.basename(screenshotRelativePathFromUrl(secondUrl)), /^2027-01-initial-Ultra_/);
+
+    const legacyDir = path.join(dir, 'shot@example.com', 'Claude - Pro');
+    fs.mkdirSync(legacyDir, { recursive: true });
+    const legacyFile = path.join(legacyDir, '2026-12_GS-1_1_abcd.png');
+    fs.writeFileSync(legacyFile, Buffer.from(TINY_PNG_BASE64, 'base64'));
+    assert.ok(store.resolveFile('shot@example.com/Claude - Pro/2026-12_GS-1_1_abcd.png'));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -746,11 +842,13 @@ test('Warranty Tier and payment screenshot upload persist, and edits without a n
     assert.equal(created.warrantyTier, 'Yes');
     assert.match(
       created.paymentScreenshot,
-      /^\/uploads\/screenshots\/shot%40example\.com\/Claude%20-%20Pro\/2026-12_[A-Za-z0-9_-]+_\d+_[a-f0-9]+\.png$/
+      new RegExp(
+        `^/uploads/screenshots/unassigned/${created.id}/2026-12-initial-Pro_[A-Za-z0-9_-]+_\\d+_[a-f0-9]+\\.png$`
+      )
     );
     assert.equal(created.paymentScreenshotData, undefined);
     const createdRelative = screenshotRelativePathFromUrl(created.paymentScreenshot);
-    assert.ok(createdRelative.startsWith('shot@example.com/Claude - Pro/2026-12_'));
+    assert.ok(createdRelative.startsWith(`unassigned/${created.id}/2026-12-initial-Pro_`));
     assert.ok(fs.existsSync(path.join(screenshotDir, createdRelative)));
 
     const imgRes = await fetch(`${baseUrl}${created.paymentScreenshot}`, {
@@ -811,7 +909,9 @@ test('Warranty Tier and payment screenshot upload persist, and edits without a n
     const replaced = (await replaceRes.json()).record;
     assert.match(
       replaced.paymentScreenshot,
-      /^\/uploads\/screenshots\/shot%40example\.com\/Claude%20-%20Max\/2027-01_[A-Za-z0-9_-]+_\d+_[a-f0-9]+\.png$/
+      new RegExp(
+        `^/uploads/screenshots/unassigned/${created.id}/2027-01-initial-Max_[A-Za-z0-9_-]+_\\d+_[a-f0-9]+\\.png$`
+      )
     );
     assert.notEqual(replaced.paymentScreenshot, created.paymentScreenshot);
     assert.ok(fs.existsSync(path.join(screenshotDir, createdRelative)));

@@ -9,7 +9,7 @@
   - 管理员账号密码保存在 Google Sheet → Apps Script → **项目设置 → 脚本属性 (`ADMIN_ACCOUNTS`)**。
   - 登录签名密钥 `TOKEN_SECRET` 首次运行自动随机生成并存入私有脚本属性。
   - 可选：`API_SECRET`（仅本地 Node.js 服务端直连 Apps Script 时需要）。
-  - 可选：`SCREENSHOT_FOLDER_ID`（收款截图保存的 Google Drive 根文件夹 ID）。未配置时，Apps Script 会自动创建或复用名为 `GoodSir Payment Screenshots` 的私人文件夹，并把文件夹 ID 写回脚本属性。截图按「买家邮箱 / 方案 / 月份文件」分层保存。
+  - 可选：`SCREENSHOT_FOLDER_ID`（收款截图保存的 Google Drive 根文件夹 ID）。未配置时，Apps Script 会自动创建或复用名为 `GoodSir Payment Screenshots` 的私人文件夹，并把文件夹 ID 写回脚本属性。截图按「交付号邮箱 / 月份文件」扁平保存；未交付订单回退到 `unassigned/<orderId>/`。
   - **Fail-Closed**：未配置 `ADMIN_ACCOUNTS` 时拒绝一切登录，绝不回退默认密码。
   - **防爆破限流**：同一账号连续输错 5 次密码自动锁定 10 分钟。
 - **GitHub Actions 安全注入部署**：Apps Script `/exec` 地址保存在仓库 **Secrets (`APPS_SCRIPT_URL`)** 中，仅在构建发布 GitHub Pages 时注入，不会写入源码仓库。
@@ -57,30 +57,34 @@
 
 ## 收款截图文件夹结构
 
-根目录为脚本属性 `SCREENSHOT_FOLDER_ID` 指向的文件夹；未配置时自动创建或复用私人文件夹 `GoodSir Payment Screenshots`。其下按两级子文件夹归档：
+根目录为脚本属性 `SCREENSHOT_FOLDER_ID` 指向的文件夹；未配置时自动创建或复用私人文件夹 `GoodSir Payment Screenshots`。每个 Claude / 交付账号的收款、升级、续费、退款截图都落在以 **交付号邮箱**（`GoodSirRecords` 列 M / `Transactions` 列 D）命名的同一扁平文件夹中：
 
 ```text
 GoodSir Payment Screenshots/
-  buyer@example.com/                 ← 买家邮箱（小写并做安全化；空值用 unknown-email）
-    Claude - Max/                    ← 购买方案 + 具体计划（仅有方案时只用方案名；都空则 unspecified-plan）
-      2026-12_<recordId>_<timestamp>_<rand>.jpg
-    ChatGPT - Plus/
-      2026-11_<recordId>_<timestamp>_<rand>.png
+  tanaidchristine1@gmail.com/        ← 交付号邮箱（trim + 小写 + 去掉不安全文件夹字符）
+    2026-12-initial-Max_<recordId>_<timestamp>_<rand>.jpg
+    2026-12-upgrade-Ultra_<txId>_<timestamp>_<rand>.png
+    2027-01-renewal-Ultra_<txId>_<timestamp>_<rand>.png
+    2026-12-refund-Pro_<txId>_<timestamp>_<rand>.png
+  unassigned/
+    GS-XXXX/                         ← 仅当交付号邮箱为空（例如尚未交付）
+      2026-12-initial-Pro_<recordId>_<timestamp>_<rand>.png
 ```
 
 - 已存在的同名子文件夹会被复用，不会重复创建。
-- 文件名以账单月份 `YYYY-MM` 开头：优先取订单的 `方案开始时间` / `startDate`；该值为 `0` 或无效时，使用 `Asia/Hong_Kong`（UTC+8）的当前月份。
-- 更新订单并上传新截图时，**不会删除或覆盖**以往月份的 Drive 文件；列 `AB` 只保存最新一张截图的链接。
+- 文件名以账单月份 `YYYY-MM` 开头：优先取订单的 `方案开始时间` / `startDate`；该值为 `0` 或无效时，使用 `Asia/Hong_Kong`（UTC+8）的当前月份。其后依次附加流水类型 `initial` / `upgrade` / `renewal` / `refund`，以及安全化后的具体计划名（如 `Max`、`Ultra`、`Ultra-5X`）；计划为空时省略该段。
+- 更新订单并上传新截图时，**不会删除或覆盖**以往月份的 Drive 文件；列 `AB` 只保存最新一张截图的链接。既有截图 URL 保持原样，旧的「买家邮箱 / 方案」路径仍可读取。
 - 上传文件保持私人权限（`DriveApp.Access.PRIVATE`, `DriveApp.Permission.NONE`）。
+- Apps Script 清单 `google-apps-script/appsscript.json` 的 `oauthScopes` 必须同时包含 `https://www.googleapis.com/auth/spreadsheets` 与 `https://www.googleapis.com/auth/drive`。
 
 ## 组织仓库部署步骤
 
-1. **配置 Google Sheet Apps Script（v14）**
-   - 打开你的 Google Sheet → **扩展程序 → Apps Script**，将 [google-apps-script/Code.gs](./google-apps-script/Code.gs) 粘贴覆盖并保存。
+1. **配置 Google Sheet Apps Script（v15）**
+   - 打开你的 Google Sheet → **扩展程序 → Apps Script**，将 [google-apps-script/Code.gs](./google-apps-script/Code.gs) 粘贴覆盖并保存。若项目显示清单文件，同步 [google-apps-script/appsscript.json](./google-apps-script/appsscript.json)，确认 `oauthScopes` 含 Spreadsheets 与 Drive。
    - 点击左侧齿轮 **项目设置（Project Settings）→ 脚本属性（Script Properties）→ 添加脚本属性**：
      - 属性名：`ADMIN_ACCOUNTS`
      - 值：`账号1:强密码1,账号2:强密码2,账号3:强密码3,账号4:强密码4`（请设置 8 位以上强密码！）
-     - 可选：`SCREENSHOT_FOLDER_ID` = 你准备用来存放收款截图的 Google Drive 根文件夹 ID。不填也可以，首次上传时会自动创建私人文件夹 `GoodSir Payment Screenshots`，并在其下按买家邮箱与方案建立子文件夹。
+     - 可选：`SCREENSHOT_FOLDER_ID` = 你准备用来存放收款截图的 Google Drive 根文件夹 ID。不填也可以，首次上传时会自动创建私人文件夹 `GoodSir Payment Screenshots`，并在其下按交付号邮箱建立子文件夹。
    - 点击右上角 **部署 → 管理部署 → 编辑 → 新版本 → 部署**。
    - **首次启用收款截图上传时**，Google 会要求授权 Drive 权限，请使用表格所有者账号同意。截图保存在私人 Drive 文件夹中，查看时需登录有权限的 Google 账号。
 2. **在 GitHub 仓库配置 Secret 并开启 GitHub Pages**

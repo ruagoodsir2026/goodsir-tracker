@@ -249,9 +249,50 @@ test('Transaction screenshot filenames include YYYY-MM-type without colliding wi
     timestamp: 2,
     rand: 'efgh',
     kind: 'upgrade',
+    plan: 'Ultra',
+  });
+  const initial = buildScreenshotFileName({
+    startDate: '09/12/2026',
+    recordId: 'TX-0',
+    ext: 'png',
+    timestamp: 3,
+    rand: 'ijkl',
+    kind: 'initial',
+    plan: 'Max',
+  });
+  const renewal = buildScreenshotFileName({
+    startDate: '13/01/2027',
+    recordId: 'TX-3',
+    ext: 'png',
+    timestamp: 4,
+    rand: 'mnop',
+    kind: 'renewal',
+    plan: 'Ultra',
+  });
+  const refund = buildScreenshotFileName({
+    startDate: '18/12/2026',
+    recordId: 'TX-4',
+    ext: 'png',
+    timestamp: 5,
+    rand: 'qrst',
+    kind: 'refund',
+    plan: 'Pro',
+  });
+  const blankPlan = buildScreenshotFileName({
+    startDate: '10/12/2026',
+    recordId: 'TX-5',
+    ext: 'jpg',
+    timestamp: 6,
+    rand: 'uvwx',
+    kind: 'upgrade',
+    plan: '',
   });
   assert.equal(original, '2026-12_GS-1_1_abcd.png');
-  assert.equal(upgrade, '2026-12-upgrade_TX-1_2_efgh.jpg');
+  assert.equal(upgrade, '2026-12-upgrade-Ultra_TX-1_2_efgh.jpg');
+  assert.equal(initial, '2026-12-initial-Max_TX-0_3_ijkl.png');
+  assert.equal(renewal, '2027-01-renewal-Ultra_TX-3_4_mnop.png');
+  assert.equal(refund, '2026-12-refund-Pro_TX-4_5_qrst.png');
+  assert.equal(blankPlan, '2026-12-upgrade_TX-5_6_uvwx.jpg');
 });
 
 test('Apps Script source creates Transactions sheet and never writes GoodSirRecords T:Z', () => {
@@ -266,7 +307,8 @@ test('Apps Script source creates Transactions sheet and never writes GoodSirReco
   assert.match(src, /getRange\(2, ACCOUNT_ID_COLUMN, lastRow - 1, 1\)\.getValues\(\)/);
   assert.doesNotMatch(src, /getRange\(2, ACCOUNT_ID_COLUMN[\s\S]{0,40}setValues/);
   assert.doesNotMatch(src, /getRange\('T1:Z1'\)\.setValues/);
-  assert.match(src, /kindToken \? monthKey \+ '-' \+ kindToken/);
+  assert.match(src, /if \(kindToken\) monthPart \+= '-' \+ kindToken/);
+  assert.match(src, /if \(planToken\) monthPart \+= '-' \+ planToken/);
   assert.match(src, /Screenshot URLs/);
   assert.match(src, /operator: '',/);
   const appSrc = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'app.js'), 'utf8');
@@ -339,6 +381,10 @@ test('Local API logs Initial, records Upgrade/Renewal/Refund, syncs parent order
     const created = (await createRes.json()).record;
     const originalShot = created.paymentScreenshot;
     assert.ok(originalShot);
+    assert.match(
+      originalShot,
+      /^\/uploads\/screenshots\/ledger\.claude%40goodsir\.vip\/2026-12-initial-Max_/
+    );
 
     const listed = await fetch(`${baseUrl}/api/transactions?orderId=${encodeURIComponent(created.id)}`, {
       headers: { Cookie: cookie },
@@ -376,7 +422,11 @@ test('Local API logs Initial, records Upgrade/Renewal/Refund, syncs parent order
     const upgraded = await upgradeRes.json();
     assert.equal(upgraded.transaction.type, 'Upgrade');
     assert.equal(upgraded.transaction.amount, 800);
-    assert.match(upgraded.transaction.screenshotUrl, /2026-12-upgrade_/);
+    assert.match(upgraded.transaction.screenshotUrl, /2026-12-upgrade-Ultra_/);
+    assert.match(
+      upgraded.transaction.screenshotUrl,
+      /^\/uploads\/screenshots\/ledger\.claude%40goodsir\.vip\/2026-12-upgrade-Ultra_/
+    );
     assert.equal(upgraded.record.planDetail, 'Ultra');
     assert.equal(upgraded.record.nextRenewalDate, '13/01/2027');
     assert.equal(upgraded.record.paymentScreenshot, originalShot);
@@ -401,7 +451,11 @@ test('Local API logs Initial, records Upgrade/Renewal/Refund, syncs parent order
     assert.equal(refundRes.status, 201);
     const refunded = await refundRes.json();
     assert.equal(refunded.transaction.amount, 400);
-    assert.match(refunded.transaction.screenshotUrl, /2026-12-refund_/);
+    assert.match(refunded.transaction.screenshotUrl, /2026-12-refund-Ultra_/);
+    assert.match(
+      refunded.transaction.screenshotUrl,
+      /^\/uploads\/screenshots\/ledger\.claude%40goodsir\.vip\/2026-12-refund-Ultra_/
+    );
     assert.equal(refunded.transaction.screenshotUrls.length, 1);
 
     const multiShotRes = await fetch(`${baseUrl}/api/transactions`, {
@@ -424,8 +478,8 @@ test('Local API logs Initial, records Upgrade/Renewal/Refund, syncs parent order
     assert.equal(multiShotRes.status, 201);
     const multiShot = await multiShotRes.json();
     assert.equal(multiShot.transaction.screenshotUrls.length, 2);
-    assert.match(multiShot.transaction.screenshotUrls[0], /2026-12-refund_/);
-    assert.match(multiShot.transaction.screenshotUrls[1], /2026-12-refund_/);
+    assert.match(multiShot.transaction.screenshotUrls[0], /2026-12-refund-Ultra_/);
+    assert.match(multiShot.transaction.screenshotUrls[1], /2026-12-refund-Ultra_/);
     assert.notEqual(multiShot.transaction.screenshotUrls[0], multiShot.transaction.screenshotUrls[1]);
 
     const appendRes = await fetch(

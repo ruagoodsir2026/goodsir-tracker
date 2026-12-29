@@ -102,6 +102,7 @@
     txSummaries: {},
     txOrderId: null,
     txTimeline: [],
+    editingTxId: null,
     existingEditScreenshot: '',
     quipIndex: 0,
     lastSyncAt: 0,
@@ -1623,6 +1624,9 @@
   function closeModal(modalId) {
     const el = $(modalId);
     if (!el) return;
+    if (modalId === 'transactions-modal') {
+      exitTxEditMode({ restoreForm: false });
+    }
     el.classList.add('hidden');
     const anyOpen = ['edit-modal', 'delete-modal', 'sheets-modal', 'admins-modal', 'screenshot-modal', 'pricing-modal', 'transactions-modal'].some(
       (id) => $(id) && !$(id).classList.contains('hidden')
@@ -1878,14 +1882,108 @@
     const showLegacyBackfill = Boolean(
       order && order.paid === '是' && !hasRealInitialTransaction(timeline)
     );
-    if (chip) chip.classList.toggle('hidden', !showLegacyBackfill);
+    const editingTx = editingTransaction();
+    const showInitialChip = showLegacyBackfill || Boolean(editingTx && editingTx.type === 'Initial');
+    if (chip) chip.classList.toggle('hidden', !showInitialChip);
+    const initialLabel = $('tx-type-initial-label');
+    if (initialLabel) {
+      initialLabel.textContent = editingTx && editingTx.type === 'Initial' ? '首付' : '补录首付（仅旧订单）';
+    }
     const selector = document.querySelector('#tx-form .tx-type-selector');
-    if (selector) selector.classList.toggle('is-three', !showLegacyBackfill);
-    if (!showLegacyBackfill && currentTxType() === 'Initial') {
+    if (selector) selector.classList.toggle('is-three', !showInitialChip);
+    if (!showInitialChip && currentTxType() === 'Initial') {
       const upgrade = document.querySelector('#tx-form input[name="txType"][value="Upgrade"]');
       if (upgrade) upgrade.checked = true;
       syncTxFormForType();
     }
+  }
+
+  function editingTransaction() {
+    if (!state.editingTxId) return null;
+    return (state.txTimeline || []).find((tx) => tx && tx.id === state.editingTxId && !tx.synthetic) || null;
+  }
+
+  function setTxFormEditChrome(isEditing) {
+    const title = $('tx-form-title');
+    const cancelBtn = $('tx-cancel-edit-btn');
+    const submitBtn = $('tx-submit-btn');
+    const note = $('tx-edit-screenshot-note');
+    const form = $('tx-form');
+    const editIdInput = $('tx-edit-id');
+    if (title) title.textContent = isEditing ? '编辑流水' : '+ 记一笔';
+    if (cancelBtn) cancelBtn.classList.toggle('hidden', !isEditing);
+    if (submitBtn) submitBtn.textContent = isEditing ? '保存修改' : '保存这一笔';
+    if (note) note.classList.toggle('hidden', !isEditing);
+    if (form) form.classList.toggle('is-editing', isEditing);
+    if (editIdInput) editIdInput.value = isEditing ? state.editingTxId || '' : '';
+  }
+
+  function highlightEditingTransactionCard() {
+    document.querySelectorAll('#tx-timeline .tx-event').forEach((card) => {
+      card.classList.toggle('is-editing', Boolean(state.editingTxId) && card.dataset.txId === state.editingTxId);
+    });
+  }
+
+  function txModalBody() {
+    return document.querySelector('#transactions-modal .modal-body');
+  }
+
+  function scrollTxModalToTop({ smooth = false } = {}) {
+    const body = txModalBody();
+    if (!body) return;
+    if (smooth && typeof body.scrollTo === 'function') {
+      body.scrollTo({ top: 0, behavior: 'smooth' });
+    } else {
+      body.scrollTop = 0;
+    }
+  }
+
+  function exitTxEditMode({ restoreForm = true } = {}) {
+    const wasEditing = Boolean(state.editingTxId);
+    state.editingTxId = null;
+    setTxFormEditChrome(false);
+    highlightEditingTransactionCard();
+    if (restoreForm && wasEditing) {
+      const record = state.records.find((r) => r.id === state.txOrderId);
+      if (record) {
+        resetTxForm(record);
+        syncInitialBackfillChip(state.txTimeline, record);
+      } else {
+        syncInitialBackfillChip(state.txTimeline);
+      }
+      scrollTxModalToTop({ smooth: true });
+    } else {
+      syncInitialBackfillChip(state.txTimeline);
+    }
+  }
+
+  function startEditTransaction(txId) {
+    const tx = (state.txTimeline || []).find((item) => item && item.id === txId && !item.synthetic);
+    const record = state.records.find((r) => r.id === state.txOrderId);
+    if (!tx || !record) {
+      showToast('只能编辑已写入的流水', 'error');
+      return;
+    }
+    state.editingTxId = tx.id;
+    resetTxForm(record);
+    state.editingTxId = tx.id;
+    syncInitialBackfillChip(state.txTimeline, record);
+    document.querySelectorAll('#tx-form input[name="txType"]').forEach((input) => {
+      input.checked = input.value === tx.type;
+    });
+    if ($('tx-amount')) $('tx-amount').value = String(tx.amount ?? '');
+    if ($('tx-date')) $('tx-date').value = tx.transactionDate || getTodayIsoDate();
+    if ($('tx-plan')) $('tx-plan').value = tx.plan || '';
+    if ($('tx-currency')) $('tx-currency').value = tx.currency || record.currency || 'CNY';
+    if ($('tx-notes')) $('tx-notes').value = tx.notes || '';
+    if ($('tx-sync-parent')) $('tx-sync-parent').checked = false;
+    clearPendingScreenshot('tx');
+    if ($('tx-form-error')) $('tx-form-error').classList.add('hidden');
+    syncTxFormForType();
+    setTxFormEditChrome(true);
+    highlightEditingTransactionCard();
+    const form = $('tx-form');
+    if (form) form.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
   function renderTransactionTimeline(timeline, currency) {
@@ -1909,6 +2007,9 @@
         const baselineHint = tx.synthetic
           ? '<p class="tx-baseline-hint">点「补传首付截图」会切换到「补录首付（仅旧订单）」并定位到公司实收金额，请按公司实际到账填写。</p>'
           : '';
+        const editBtn = tx.synthetic
+          ? ''
+          : `<button type="button" class="btn btn-outline btn-xs" data-edit-tx="${escapeHtml(tx.id)}">编辑</button>`;
         const appendBtn = tx.synthetic
           ? ''
           : `<button type="button" class="btn btn-outline btn-xs" data-append-tx="${escapeHtml(tx.id)}">追加截图</button>`;
@@ -1918,8 +2019,9 @@
         const deleteBtn = tx.synthetic
           ? ''
           : `<button type="button" class="btn btn-danger btn-xs" data-delete-tx="${escapeHtml(tx.id)}">删除</button>`;
+        const editingClass = !tx.synthetic && state.editingTxId === tx.id ? ' is-editing' : '';
         return `
-          <article class="tx-event${tx.synthetic ? ' is-baseline' : ''}">
+          <article class="tx-event${tx.synthetic ? ' is-baseline' : ''}${editingClass}" data-tx-id="${escapeHtml(tx.id || '')}">
             <div class="tx-event-top">
               <div>
                 <span class="tx-type-pill tx-type-${escapeHtml(tx.type)}">${escapeHtml(TX_TYPE_LABELS[tx.type] || tx.type)}</span>
@@ -1937,6 +2039,7 @@
             <div class="tx-event-actions">
               ${shotHtml}
               ${backfillBtn}
+              ${editBtn}
               ${appendBtn}
               ${deleteBtn}
             </div>
@@ -1949,6 +2052,8 @@
   function resetTxForm(record) {
     const form = $('tx-form');
     if (form) form.reset();
+    state.editingTxId = null;
+    setTxFormEditChrome(false);
     $('tx-order-id').value = record.id;
     $('tx-date').value = getTodayIsoDate();
     $('tx-currency').value = record.currency || 'CNY';
@@ -1968,6 +2073,7 @@
     const record = state.records.find((r) => r.id === recordId);
     if (!record) return;
     state.txOrderId = recordId;
+    state.editingTxId = null;
     $('transactions-modal-title').textContent = `收支流水 · ${record.name}`;
     $('transactions-modal-sub').textContent = `${record.plan} ${record.planDetail || ''} · ${record.id}`.trim();
     resetTxForm(record);
@@ -1991,6 +2097,7 @@
     }
     $('transactions-modal').classList.remove('hidden');
     document.body.style.overflow = 'hidden';
+    scrollTxModalToTop();
   }
 
   async function handleTxSubmit(e) {
@@ -2015,13 +2122,14 @@
     }
 
     const pending = Array.isArray(state.pendingScreenshots.tx) ? state.pendingScreenshots.tx : [];
+    const editingTx = editingTransaction();
     const payload = {
       orderId: record.id,
       type,
       amount: Number(amount),
       currency: $('tx-currency').value || record.currency || 'CNY',
       transactionDate,
-      plan: $('tx-plan').value.trim() || record.planDetail || '',
+      plan: editingTx ? $('tx-plan').value.trim() : $('tx-plan').value.trim() || record.planDetail || '',
       notes: $('tx-notes').value.trim(),
       syncParent: Boolean($('tx-sync-parent').checked && (type === 'Upgrade' || type === 'Renewal')),
       syncPlanDetail: $('tx-sync-plan').value.trim(),
@@ -2036,14 +2144,25 @@
         screenshotMime: shot.mimeType,
       }));
     }
+    if (editingTx) {
+      const existingUrls = txScreenshotUrls(editingTx);
+      payload.screenshotUrls = existingUrls;
+      payload.screenshotUrl = existingUrls[0] || '';
+      if (pending.length) payload.appendScreenshots = true;
+    }
 
     const btn = $('tx-submit-btn');
     btn.disabled = true;
     try {
-      const data = await apiRequest('/api/transactions', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      });
+      const data = editingTx
+        ? await apiRequest(`/api/transactions/${encodeURIComponent(editingTx.id)}`, {
+            method: 'PUT',
+            body: JSON.stringify(payload),
+          })
+        : await apiRequest('/api/transactions', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+          });
       if (data.record) {
         const idx = state.records.findIndex((r) => r.id === data.record.id);
         if (idx !== -1) state.records[idx] = data.record;
@@ -2059,7 +2178,7 @@
           $('edit-plan-detail-container') && populateEditForm(latest);
         }
       }
-      showToast(data.message || '已记入流水', 'success');
+      showToast(editingTx ? '已更新该条流水' : data.message || '已记入流水', 'success');
     } catch (err) {
       $('tx-form-error').textContent = err.message || '保存失败';
       $('tx-form-error').classList.remove('hidden');
@@ -2155,6 +2274,7 @@
     if (!txId || !window.confirm('确定删除这一笔流水吗？')) return;
     try {
       await apiRequest(`/api/transactions/${encodeURIComponent(txId)}`, { method: 'DELETE' });
+      if (state.editingTxId === txId) exitTxEditMode({ restoreForm: false });
       await loadTransactions({ silent: true });
       renderRecordsTable();
       if (state.txOrderId) await openTransactionsModal(state.txOrderId);
@@ -2991,12 +3111,23 @@
         $('tx-date').value = getTodayIsoDate();
       });
     }
+    const txCancelEditBtn = $('tx-cancel-edit-btn');
+    if (txCancelEditBtn) {
+      txCancelEditBtn.addEventListener('click', () => {
+        exitTxEditMode({ restoreForm: true });
+      });
+    }
     const txTimeline = $('tx-timeline');
     if (txTimeline) {
       txTimeline.addEventListener('click', (e) => {
         const shotBtn = e.target.closest('[data-view-screenshot]');
         if (shotBtn) {
           openScreenshotModal(shotBtn.dataset.viewScreenshot);
+          return;
+        }
+        const editBtn = e.target.closest('[data-edit-tx]');
+        if (editBtn) {
+          startEditTransaction(editBtn.dataset.editTx);
           return;
         }
         const delBtn = e.target.closest('[data-delete-tx]');

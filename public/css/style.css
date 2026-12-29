@@ -2952,6 +2952,25 @@ code {
   background: #fff;
 }
 
+.tx-event.is-editing {
+  border-color: var(--gold);
+  background: var(--gold-tint);
+  box-shadow: 0 0 0 2px rgba(201, 150, 59, 0.28);
+}
+
+.tx-form.is-editing {
+  padding: 12px;
+  border: 1px solid rgba(201, 150, 59, 0.45);
+  border-radius: var(--radius-md);
+  background: #fffdf6;
+}
+
+#tx-edit-screenshot-note {
+  margin-top: 6px;
+  color: var(--amber);
+  font-weight: 700;
+}
+
 .tx-event-top {
   display: flex;
   justify-content: space-between;

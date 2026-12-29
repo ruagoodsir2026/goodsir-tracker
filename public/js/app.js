@@ -95,13 +95,13 @@
     deletingId: null,
     pendingScreenshots: {
       reg: null,
-      edit: null,
       tx: [],
     },
     appendTxId: null,
     transactions: [],
     txSummaries: {},
     txOrderId: null,
+    txTimeline: [],
     existingEditScreenshot: '',
     quipIndex: 0,
     lastSyncAt: 0,
@@ -393,16 +393,12 @@
     state.pendingScreenshots[prefix] = null;
     const input = $(`${prefix}-screenshot`);
     if (input) input.value = '';
-    renderScreenshotPreview(
-      prefix,
-      '',
-      keepExisting && prefix === 'edit' ? state.existingEditScreenshot : ''
-    );
+    renderScreenshotPreview(prefix, '', keepExisting ? state.existingEditScreenshot : '');
   }
 
   async function handleScreenshotFileChange(prefix, file) {
     if (!file) {
-      clearPendingScreenshot(prefix, { keepExisting: prefix === 'edit' });
+      clearPendingScreenshot(prefix);
       return;
     }
     try {
@@ -414,7 +410,7 @@
       clearScreenshotFieldError(prefix);
       if (prefix === 'reg') updatePreviewSlip();
     } catch (err) {
-      clearPendingScreenshot(prefix, { keepExisting: prefix === 'edit' });
+      clearPendingScreenshot(prefix);
       showToast(err.message || '截图处理失败', 'error');
     }
   }
@@ -922,10 +918,9 @@
       if (span) span.textContent = '';
       return;
     }
-    const form = prefix === 'reg' ? $('register-form') : $('edit-form');
+    const form = $('register-form');
     if (!form) return;
-    const errorAttr = prefix === 'reg' ? 'data-error-for' : 'data-edit-error-for';
-    const span = form.querySelector(`[${errorAttr}="paymentScreenshot"]`);
+    const span = form.querySelector('[data-error-for="paymentScreenshot"]');
     if (span) span.textContent = '';
   }
 
@@ -1032,7 +1027,8 @@
     }
     const pendingScreenshot = screenshotContext.pending;
     const existingScreenshot = String(screenshotContext.existingUrl || '').trim();
-    if (values.paid === '是' && !pendingScreenshot && !existingScreenshot) {
+    const requireScreenshot = screenshotContext.requireScreenshot !== false;
+    if (requireScreenshot && values.paid === '是' && !pendingScreenshot && !existingScreenshot) {
       errors.paymentScreenshot = '已支付订单必须上传收款截图';
     }
     return errors;
@@ -1205,6 +1201,7 @@
         }),
       });
       state.records.push(data.record);
+      await loadTransactions({ silent: true });
       updateSyncTimestamp();
       renderKpisAndBadge();
       renderRecordsTable();
@@ -1269,10 +1266,25 @@
     });
 
     state.existingEditScreenshot = record.paymentScreenshot || '';
-    clearPendingScreenshot('edit', { keepExisting: true });
+    renderEditPaymentShot(record);
     syncDeliveryExtraVisibility('edit', record.delivered);
-    syncPaymentScreenshotRequirement('edit', record.paid);
     renderEditTransactionSummary(record.id);
+  }
+
+  function renderEditPaymentShot(record) {
+    const viewBtn = $('edit-view-screenshot-btn');
+    const hint = $('edit-payment-shot-hint');
+    const url = String((record && record.paymentScreenshot) || '').trim();
+    if (viewBtn) {
+      viewBtn.classList.toggle('hidden', !url);
+      if (url) viewBtn.dataset.viewScreenshot = url;
+      else delete viewBtn.dataset.viewScreenshot;
+    }
+    if (hint) {
+      hint.textContent = url
+        ? '订单上已保存首付截图。后续收款、退款与补传截图请到收支流水中管理。'
+        : '收款、退款与截图请到收支流水中管理，避免重复上传或重复记账。';
+    }
   }
 
   function openEditModal(recordId) {
@@ -1289,8 +1301,7 @@
     const id = $('edit-id').value;
     const values = readFormValues(form);
     const clientErrors = validateClientPayload(values, {
-      pending: state.pendingScreenshots.edit,
-      existingUrl: state.existingEditScreenshot,
+      requireScreenshot: false,
     });
     renderFormErrors(form, 'data-edit-error-for', clientErrors);
     if (Object.keys(clientErrors).length > 0) {
@@ -1304,18 +1315,18 @@
       const data = await apiRequest(`/api/records/${encodeURIComponent(id)}`, {
         method: 'PUT',
         body: JSON.stringify({
-          ...attachPendingScreenshot(values, 'edit'),
+          ...values,
           price: Number(values.price),
           expectedUpdatedAt: state.editingUpdatedAt,
         }),
       });
       const idx = state.records.findIndex((r) => r.id === id);
       if (idx !== -1) state.records[idx] = data.record;
+      await loadTransactions({ silent: true });
       updateSyncTimestamp();
       renderKpisAndBadge();
       renderRecordsTable();
       closeModal('edit-modal');
-      clearPendingScreenshot('edit');
       showToast(data.message || '修改已保存', 'success');
     } catch (err) {
       if (err.status === 409 && err.code === 'CONFLICT' && err.currentRecord) {
@@ -1614,11 +1625,31 @@
     if ($('tx-sync-plan-group')) $('tx-sync-plan-group').classList.toggle('hidden', type !== 'Upgrade');
   }
 
+  function hasRealInitialTransaction(timeline) {
+    return (timeline || []).some((tx) => tx && tx.type === 'Initial' && !tx.synthetic);
+  }
+
+  function syncInitialBackfillChip(timeline, record) {
+    const chip = $('tx-type-initial-chip');
+    const order = record || state.records.find((r) => r.id === state.txOrderId);
+    const showLegacyBackfill = Boolean(
+      order && order.paid === '是' && !hasRealInitialTransaction(timeline)
+    );
+    if (chip) chip.classList.toggle('hidden', !showLegacyBackfill);
+    const selector = document.querySelector('#tx-form .tx-type-selector');
+    if (selector) selector.classList.toggle('is-three', !showLegacyBackfill);
+    if (!showLegacyBackfill && currentTxType() === 'Initial') {
+      const upgrade = document.querySelector('#tx-form input[name="txType"][value="Upgrade"]');
+      if (upgrade) upgrade.checked = true;
+      syncTxFormForType();
+    }
+  }
+
   function renderTransactionTimeline(timeline, currency) {
     const box = $('tx-timeline');
     if (!box) return;
     if (!timeline.length) {
-      box.innerHTML = '<p class="muted-note">这笔订单还没有流水。旧订单会把原始收款当作首付基线显示。</p>';
+      box.innerHTML = '<p class="muted-note">这笔订单还没有流水。</p>';
       return;
     }
     box.innerHTML = timeline
@@ -1626,15 +1657,24 @@
         const isRefund = tx.type === 'Refund';
         const amountText = `${isRefund ? '-' : '+'}${formatTxMoney(tx.amount, tx.currency || currency)}`;
         const shotHtml = renderTxShotChips(tx);
-        const baselineNote = tx.synthetic ? '<span class="cell-muted">基线（尚未写入 Transactions）</span>' : '';
+        const baselineNote =
+          tx.synthetic && !String(tx.notes || '').includes('尚未写入 Transactions')
+            ? '<span class="cell-muted">基线（尚未写入 Transactions）</span>'
+            : '';
+        const baselineHint = tx.synthetic
+          ? '<p class="tx-baseline-hint">这是旧订单的原始收款，尚未写入流水。点「补传首付截图」会写入一笔首付，不会重复记账。</p>'
+          : '';
         const appendBtn = tx.synthetic
           ? ''
           : `<button type="button" class="btn btn-outline btn-xs" data-append-tx="${escapeHtml(tx.id)}">追加截图</button>`;
+        const backfillBtn = tx.synthetic
+          ? '<button type="button" class="btn btn-primary btn-xs" data-backfill-initial="1">补传首付截图</button>'
+          : '';
         const deleteBtn = tx.synthetic
           ? ''
           : `<button type="button" class="btn btn-danger btn-xs" data-delete-tx="${escapeHtml(tx.id)}">删除</button>`;
         return `
-          <article class="tx-event">
+          <article class="tx-event${tx.synthetic ? ' is-baseline' : ''}">
             <div class="tx-event-top">
               <div>
                 <span class="tx-type-pill tx-type-${escapeHtml(tx.type)}">${escapeHtml(TX_TYPE_LABELS[tx.type] || tx.type)}</span>
@@ -1648,8 +1688,10 @@
               ${tx.notes ? `<span>${escapeHtml(tx.notes)}</span>` : ''}
               ${baselineNote}
             </div>
+            ${baselineHint}
             <div class="tx-event-actions">
               ${shotHtml}
+              ${backfillBtn}
               ${appendBtn}
               ${deleteBtn}
             </div>
@@ -1684,6 +1726,8 @@
     $('transactions-modal-title').textContent = `收支流水 · ${record.name}`;
     $('transactions-modal-sub').textContent = `${record.plan} ${record.planDetail || ''} · ${record.id}`.trim();
     resetTxForm(record);
+    state.txTimeline = [];
+    syncInitialBackfillChip([], record);
     try {
       const data = await apiRequest(`/api/transactions?orderId=${encodeURIComponent(recordId)}`, { method: 'GET' });
       const currency = record.currency || 'CNY';
@@ -1691,7 +1735,9 @@
       $('tx-total-refunded').textContent = formatTxMoney(data.totalRefunded || 0, currency);
       $('tx-net-received').textContent = formatTxMoney(data.netReceived || 0, currency);
       const timeline = Array.isArray(data.timeline) ? data.timeline : [];
+      state.txTimeline = timeline;
       renderTransactionTimeline(timeline, currency);
+      syncInitialBackfillChip(timeline, record);
       const latestPlan = [...timeline].reverse().map((tx) => String(tx.plan || '').trim()).find(Boolean);
       if (latestPlan && $('tx-plan')) $('tx-plan').value = latestPlan;
       if (data.summaries) state.txSummaries = data.summaries;
@@ -1775,6 +1821,67 @@
       showToast(err.message || '保存失败', 'error');
     } finally {
       btn.disabled = false;
+    }
+  }
+
+  async function handleBaselineInitialBackfill(files) {
+    const record = state.records.find((r) => r.id === state.txOrderId);
+    const baseline = (state.txTimeline || []).find((tx) => tx && tx.synthetic);
+    if (!record || !baseline) {
+      showToast('当前订单没有需要补传的首付基线', 'error');
+      return;
+    }
+    const selected = Array.from(files || []).filter(Boolean);
+    if (!selected.length) {
+      showToast('请选择首付截图', 'error');
+      return;
+    }
+    if (selected.length > 8) {
+      showToast('每笔流水最多 8 张截图', 'error');
+      return;
+    }
+    try {
+      const screenshots = [];
+      for (const file of selected) {
+        const compressed = await compressScreenshotFile(file);
+        screenshots.push({
+          data: compressed.dataBase64,
+          mime: compressed.mimeType,
+          fileName: compressed.fileName,
+        });
+        if (compressed.previewUrl) URL.revokeObjectURL(compressed.previewUrl);
+      }
+      const existingUrls = txScreenshotUrls(baseline);
+      const data = await apiRequest('/api/transactions', {
+        method: 'POST',
+        body: JSON.stringify({
+          orderId: record.id,
+          type: 'Initial',
+          amount: Number(baseline.amount) || Number(record.price) || 0,
+          currency: baseline.currency || record.currency || 'CNY',
+          transactionDate: baseline.transactionDate || getTodayIsoDate(),
+          plan: baseline.plan || record.planDetail || record.plan || '',
+          notes: '补传首付截图',
+          screenshotUrls: existingUrls,
+          screenshots,
+        }),
+      });
+      if (data.record) {
+        const idx = state.records.findIndex((r) => r.id === data.record.id);
+        if (idx !== -1) state.records[idx] = data.record;
+      }
+      await loadTransactions({ silent: true });
+      renderKpisAndBadge();
+      renderRecordsTable();
+      await openTransactionsModal(record.id);
+      if (!$('edit-modal').classList.contains('hidden')) {
+        renderEditTransactionSummary(record.id);
+        const latest = state.records.find((r) => r.id === record.id);
+        if (latest) renderEditPaymentShot(latest);
+      }
+      showToast(data.message || '已写入首付流水', 'success');
+    } catch (err) {
+      showToast(err.message || '补传首付截图失败', 'error');
     }
   }
 
@@ -2369,7 +2476,9 @@
 
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
-        ['edit-modal', 'delete-modal', 'sheets-modal', 'admins-modal', 'screenshot-modal', 'pricing-modal', 'transactions-modal'].forEach(closeModal);
+        const openModals = Array.from(document.querySelectorAll('.modal-overlay:not(.hidden)'));
+        const topModal = openModals[openModals.length - 1];
+        if (topModal) closeModal(topModal.id);
       }
     });
 
@@ -2454,19 +2563,27 @@
     $('records-tbody').addEventListener('click', handleRecordActionClick);
     $('records-mobile-list').addEventListener('click', handleRecordActionClick);
 
-    ['reg', 'edit'].forEach((prefix) => {
-      const input = $(`${prefix}-screenshot`);
-      if (!input) return;
-      input.addEventListener('change', () => {
-        handleScreenshotFileChange(prefix, input.files && input.files[0]);
+    const regScreenshotInput = $('reg-screenshot');
+    if (regScreenshotInput) {
+      regScreenshotInput.addEventListener('change', () => {
+        handleScreenshotFileChange('reg', regScreenshotInput.files && regScreenshotInput.files[0]);
       });
-    });
+    }
     const txInput = $('tx-screenshot');
     if (txInput) {
       txInput.addEventListener('change', () => {
         const files = Array.from(txInput.files || []);
         txInput.value = '';
         addPendingTxScreenshots(files);
+      });
+    }
+    const txBaselineInput = $('tx-baseline-screenshot');
+    if (txBaselineInput) {
+      txBaselineInput.addEventListener('change', async () => {
+        const files = Array.from(txBaselineInput.files || []);
+        txBaselineInput.value = '';
+        if (!files.length) return;
+        await handleBaselineInitialBackfill(files);
       });
     }
     const txAppendInput = $('tx-append-screenshot');
@@ -2531,9 +2648,7 @@
       }
       const clearBtn = e.target.closest('[data-clear-screenshot]');
       if (!clearBtn) return;
-      clearPendingScreenshot(clearBtn.dataset.clearScreenshot, {
-        keepExisting: clearBtn.dataset.clearScreenshot === 'edit',
-      });
+      clearPendingScreenshot(clearBtn.dataset.clearScreenshot);
     });
 
     $('edit-form').addEventListener('change', (e) => {
@@ -2543,19 +2658,23 @@
       if (e.target && e.target.name === 'delivered') {
         syncDeliveryExtraVisibility('edit', e.target.value);
       }
-      if (e.target && e.target.name === 'paid') {
-        syncPaymentScreenshotRequirement('edit', e.target.value);
-        if (e.target.value !== '是') clearScreenshotFieldError('edit');
-      }
     });
     $('edit-form').addEventListener('submit', handleEditSubmit);
     $('confirm-delete-btn').addEventListener('click', confirmDelete);
 
+    const openEditTransactions = () => {
+      const id = $('edit-id').value;
+      if (id) openTransactionsModal(id);
+    };
     const editOpenTxBtn = $('edit-open-tx-btn');
-    if (editOpenTxBtn) {
-      editOpenTxBtn.addEventListener('click', () => {
-        const id = $('edit-id').value;
-        if (id) openTransactionsModal(id);
+    if (editOpenTxBtn) editOpenTxBtn.addEventListener('click', openEditTransactions);
+    const editGotoTxBtn = $('edit-goto-tx-btn');
+    if (editGotoTxBtn) editGotoTxBtn.addEventListener('click', openEditTransactions);
+    const editViewShotBtn = $('edit-view-screenshot-btn');
+    if (editViewShotBtn) {
+      editViewShotBtn.addEventListener('click', () => {
+        const url = editViewShotBtn.dataset.viewScreenshot || state.existingEditScreenshot;
+        if (url) openScreenshotModal(url);
       });
     }
     const txForm = $('tx-form');
@@ -2591,6 +2710,10 @@
         if (appendBtn) {
           state.appendTxId = appendBtn.dataset.appendTx;
           $('tx-append-screenshot').click();
+        }
+        const backfillBtn = e.target.closest('[data-backfill-initial]');
+        if (backfillBtn) {
+          $('tx-baseline-screenshot').click();
         }
       });
     }

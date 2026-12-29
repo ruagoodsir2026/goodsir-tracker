@@ -215,6 +215,17 @@ function createApp(options = {}) {
           });
         }
 
+        if (pathname === '/api/pricing' && method === 'GET') {
+          if (typeof store.getPricing !== 'function') {
+            return sendJson(res, 501, {
+              ok: false,
+              message: '当前存储后端尚未支持读取 Pricing。',
+            });
+          }
+          const pricing = await store.getPricing();
+          return sendJson(res, 200, pricing);
+        }
+
         // --- Admin Accounts Management ---
         if (pathname === '/api/admins' && method === 'GET') {
           const envList = auth.getEnvAccountList();

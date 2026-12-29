@@ -102,6 +102,8 @@
     lastSyncAt: 0,
     autoRefreshTimer: null,
     isLoadingRecords: false,
+    pricing: null,
+    isLoadingPricing: false,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -409,6 +411,8 @@
     } else if (url === '/api/auth/logout' && method === 'POST') {
       saveToken('');
       return { ok: true, message: '已退出登录' };
+    } else if (url === '/api/pricing' && method === 'GET') {
+      payload = { action: 'getPricing', token };
     } else if (url === '/api/records' && method === 'GET') {
       payload = { action: 'listRecords', token };
     } else if (url === '/api/records' && method === 'POST') {
@@ -533,7 +537,7 @@
   function enterLoginView() {
     stopAutoRefresh();
     state.user = null;
-    ['edit-modal', 'delete-modal', 'sheets-modal', 'admins-modal', 'screenshot-modal'].forEach(closeModal);
+    ['edit-modal', 'delete-modal', 'sheets-modal', 'admins-modal', 'screenshot-modal', 'pricing-modal'].forEach(closeModal);
     $('app-view').classList.add('hidden');
     $('login-view').classList.remove('hidden');
     $('login-password').value = '';
@@ -1244,7 +1248,7 @@
     const el = $(modalId);
     if (!el) return;
     el.classList.add('hidden');
-    const anyOpen = ['edit-modal', 'delete-modal', 'sheets-modal', 'admins-modal', 'screenshot-modal'].some(
+    const anyOpen = ['edit-modal', 'delete-modal', 'sheets-modal', 'admins-modal', 'screenshot-modal', 'pricing-modal'].some(
       (id) => $(id) && !$(id).classList.contains('hidden')
     );
     if (!anyOpen) {
@@ -1667,6 +1671,171 @@
       .join('');
   }
 
+  function pricingLooksOutdated(err) {
+    const message = String((err && err.message) || '');
+    return (
+      /未知操作/.test(message) ||
+      /getPricing/.test(message) ||
+      /未知接口路径/.test(message) ||
+      /尚未支持读取 Pricing/.test(message)
+    );
+  }
+
+  function setPricingStatus(message, kind) {
+    const el = $('pricing-status');
+    if (!el) return;
+    if (!message) {
+      el.className = 'pricing-status hidden';
+      el.textContent = '';
+      return;
+    }
+    el.className = `pricing-status is-${kind || 'loading'}`;
+    el.textContent = message;
+  }
+
+  function renderPricingTerms(section) {
+    const terms = Array.isArray(section.terms) ? section.terms : [];
+    if (!terms.length) return '<p class="muted-note" style="padding:12px 14px;margin:0;">暂无条款。</p>';
+    return `<dl class="pricing-terms">${terms
+      .map(
+        (item) => `
+          <div class="pricing-term">
+            <dt>${escapeHtml(item.term || '—')}</dt>
+            <dd>${escapeHtml(item.details || '—')}</dd>
+          </div>`
+      )
+      .join('')}</dl>`;
+  }
+
+  function renderPricingTable(section) {
+    const headers = Array.isArray(section.headers) ? section.headers : [];
+    const rows = Array.isArray(section.rows) ? section.rows : [];
+    if (!headers.length && !rows.length) {
+      return '<p class="muted-note" style="padding:12px 14px;margin:0;">暂无定价行。</p>';
+    }
+
+    const headHtml = headers.length
+      ? `<thead><tr>${headers.map((h) => `<th>${escapeHtml(h)}</th>`).join('')}</tr></thead>`
+      : '';
+    const bodyHtml = `<tbody>${rows
+      .map(
+        (row) =>
+          `<tr>${(row || [])
+            .map((cell) => `<td>${escapeHtml(cell || '—')}</td>`)
+            .join('')}</tr>`
+      )
+      .join('')}</tbody>`;
+
+    const cardsHtml = rows
+      .map((row) => {
+        const title = (row && row[0]) || '—';
+        const fields = headers.length ? headers : (row || []).map((_, idx) => `列 ${idx + 1}`);
+        return `
+          <article class="pricing-card">
+            <h5>${escapeHtml(title)}</h5>
+            ${fields
+              .slice(1)
+              .map(
+                (label, idx) => `
+                  <div class="pricing-card-row">
+                    <span>${escapeHtml(label)}</span>
+                    <strong>${escapeHtml((row && row[idx + 1]) || '—')}</strong>
+                  </div>`
+              )
+              .join('')}
+          </article>`;
+      })
+      .join('');
+
+    return `
+      <div class="pricing-table-wrap">
+        <table class="pricing-table">${headHtml}${bodyHtml}</table>
+      </div>
+      <div class="pricing-cards">${cardsHtml}</div>
+    `;
+  }
+
+  function renderPricing(data) {
+    const titleEl = $('pricing-modal-title');
+    const subtitleEl = $('pricing-modal-subtitle');
+    const contentEl = $('pricing-content');
+    const title = (data && data.title) || 'Official Sales Pricing';
+    const subtitle = (data && data.subtitle) || '读取 Google Sheet 的 Pricing 标签页';
+    titleEl.textContent = title;
+    subtitleEl.textContent = subtitle;
+
+    const sections = Array.isArray(data && data.sections) ? data.sections : [];
+    if (!sections.length) {
+      contentEl.innerHTML = `
+        <p class="muted-note">Pricing 标签页目前没有可显示的定价内容。</p>
+      `;
+      return;
+    }
+
+    const fetchedAt = data && data.fetchedAt ? new Date(data.fetchedAt) : null;
+    const fetchedLabel =
+      fetchedAt && !Number.isNaN(fetchedAt.getTime())
+        ? `更新于 ${formatTimeHHMMSS(fetchedAt)}`
+        : '已读取最新定价';
+
+    contentEl.innerHTML = `
+      <div class="pricing-meta">${escapeHtml(fetchedLabel)} · 来源 ${escapeHtml(
+        (data && data.sheetName) || 'Pricing'
+      )}</div>
+      ${sections
+        .map((section) => {
+          const body =
+            section.kind === 'terms' ? renderPricingTerms(section) : renderPricingTable(section);
+          return `
+            <section class="pricing-section">
+              <h4 class="pricing-section-title">${escapeHtml(section.title || 'Pricing')}</h4>
+              ${body}
+            </section>`;
+        })
+        .join('')}
+    `;
+  }
+
+  async function loadPricing({ notify = false } = {}) {
+    if (state.isLoadingPricing) return;
+    state.isLoadingPricing = true;
+    const refreshBtn = $('refresh-pricing-btn');
+    if (refreshBtn) refreshBtn.disabled = true;
+    setPricingStatus('正在读取最新官方定价...', 'loading');
+    try {
+      const data = await apiRequest('/api/pricing');
+      state.pricing = data;
+      renderPricing(data);
+      if (data && data.source === 'local-preview') {
+        setPricingStatus(
+          '当前为本地预览。连接 Google Sheet 并重新部署 Apps Script 后，将显示 Pricing 标签页的实时官方定价。',
+          'preview'
+        );
+      } else {
+        setPricingStatus('', '');
+      }
+      if (notify) showToast('已刷新官方定价', 'success');
+    } catch (err) {
+      const outdated = pricingLooksOutdated(err);
+      const message = outdated
+        ? 'Apps Script 尚未更新到支持 Pricing 的版本。请将最新 Code.gs 粘贴保存，并在「部署 → 管理部署 → 编辑 → 新版本」中重新部署。'
+        : err.message || '读取定价失败，请稍后重试。';
+      setPricingStatus(message, 'error');
+      $('pricing-content').innerHTML = '';
+      if (notify || outdated) showToast(message, 'error');
+    } finally {
+      state.isLoadingPricing = false;
+      if (refreshBtn) refreshBtn.disabled = false;
+    }
+  }
+
+  function openPricingModal() {
+    $('pricing-modal').classList.remove('hidden');
+    document.body.style.overflow = 'hidden';
+    if (state.pricing) renderPricing(state.pricing);
+    loadPricing();
+  }
+
   function cycleQuip() {
     state.quipIndex = (state.quipIndex + 1) % GOODSIR_QUIPS.length;
     $('quip-bubble').textContent = GOODSIR_QUIPS[state.quipIndex];
@@ -1687,6 +1856,9 @@
     $('logout-btn').addEventListener('click', handleLogout);
 
     $('admins-manage-btn').addEventListener('click', openAdminsModal);
+    $('menu-pricing').addEventListener('click', openPricingModal);
+    $('pricing-nav-btn').addEventListener('click', openPricingModal);
+    $('refresh-pricing-btn').addEventListener('click', () => loadPricing({ notify: true }));
     $('add-admin-form').addEventListener('submit', handleAddAdminSubmit);
     $('admins-list').addEventListener('click', (e) => {
       const delBtn = e.target.closest('[data-delete-admin]');
@@ -1712,7 +1884,10 @@
     });
 
     document.querySelectorAll('.menu-btn, .bottom-nav-btn').forEach((btn) => {
-      btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+      btn.addEventListener('click', () => {
+        if (!btn.dataset.tab) return;
+        switchTab(btn.dataset.tab);
+      });
     });
     $('goto-register-btn').addEventListener('click', () => switchTab('register'));
     $('empty-register-btn').addEventListener('click', () => switchTab('register'));
@@ -1821,7 +1996,7 @@
 
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
-        ['edit-modal', 'delete-modal', 'sheets-modal', 'admins-modal', 'screenshot-modal'].forEach(closeModal);
+        ['edit-modal', 'delete-modal', 'sheets-modal', 'admins-modal', 'screenshot-modal', 'pricing-modal'].forEach(closeModal);
       }
     });
 

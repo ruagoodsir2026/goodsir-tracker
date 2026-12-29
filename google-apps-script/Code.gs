@@ -1,5 +1,5 @@
 /**
- * GoodSir Tracker — Google Apps Script Serverless Backend (v12 · 安全加固版)
+ * GoodSir Tracker — Google Apps Script Serverless Backend (v13 · Pricing 只读)
  *
  * 零硬编码密码、零硬编码密钥！
  * 所有敏感配置均保存在 Apps Script 的「项目设置 → 脚本属性（Script Properties）」中：
@@ -24,6 +24,7 @@ const HASH_ITERATIONS = 1000;
 
 const RECORDS_SHEET_NAME = 'GoodSirRecords';
 const ADMINS_SHEET_NAME = 'GoodSirAdmins';
+const PRICING_SHEET_NAME = 'Pricing';
 
 const PLAN_OPTIONS_MAP = {
   Claude: ['Pro', 'Max', 'Ultra'],
@@ -120,7 +121,7 @@ function getConfiguredAdmins() {
 function doGet() {
   return jsonResponse({
     ok: true,
-    service: 'GoodSir Tracker Apps Script v12',
+    service: 'GoodSir Tracker Apps Script v13',
     configured: getConfiguredAdmins().length > 0,
     message: '服务正常运行中，请通过 GoodSir Tracker 打开。',
   });
@@ -195,6 +196,10 @@ function doPost(e) {
         admins: isServerSecretValid ? listDynamicAdminsRaw() : getPublicAdminsList(),
         currentUser: actor,
       });
+    }
+
+    if (action === 'getPricing') {
+      return jsonResponse(readPricingSheet());
     }
 
     // --- 所有写入/修改/删除操作全部进入 Google 服务端排队锁 ---
@@ -1416,4 +1421,228 @@ function removeAdmin(username) {
     }
   }
   return false;
+}
+
+// ==================== Pricing 只读（销售定价，不读内部成本表） ====================
+
+function findSheetByNameInsensitive(ss, name) {
+  const exact = ss.getSheetByName(name);
+  if (exact) return exact;
+  const target = String(name || '').trim().toLowerCase();
+  if (!target) return null;
+  const sheets = ss.getSheets();
+  for (let i = 0; i < sheets.length; i++) {
+    if (String(sheets[i].getName() || '').trim().toLowerCase() === target) {
+      return sheets[i];
+    }
+  }
+  return null;
+}
+
+function pricingCellText(value) {
+  if (value === null || value === undefined) return '';
+  if (Object.prototype.toString.call(value) === '[object Date]') {
+    const dd = ('0' + value.getDate()).slice(-2);
+    const mm = ('0' + (value.getMonth() + 1)).slice(-2);
+    return dd + '/' + mm + '/' + value.getFullYear();
+  }
+  return String(value).replace(/^\s+|\s+$/g, '');
+}
+
+function pricingFilledCount(row) {
+  let count = 0;
+  for (let i = 0; i < row.length; i++) {
+    if (pricingCellText(row[i])) count += 1;
+  }
+  return count;
+}
+
+function pricingRowIsEmpty(row) {
+  return pricingFilledCount(row) === 0;
+}
+
+function pricingTrimTrailingEmptyCells(row) {
+  const next = [];
+  for (let i = 0; i < row.length; i++) next.push(pricingCellText(row[i]));
+  while (next.length && !next[next.length - 1]) next.pop();
+  return next;
+}
+
+function normalizePricingRows(values) {
+  const source = values || [];
+  const rows = [];
+  for (let i = 0; i < source.length; i++) {
+    const raw = source[i] || [];
+    const row = [];
+    for (let j = 0; j < raw.length; j++) row.push(pricingCellText(raw[j]));
+    rows.push(row);
+  }
+  while (rows.length && pricingRowIsEmpty(rows[rows.length - 1])) rows.pop();
+
+  let maxCol = 0;
+  for (let r = 0; r < rows.length; r++) {
+    const trimmed = pricingTrimTrailingEmptyCells(rows[r]);
+    if (trimmed.length > maxCol) maxCol = trimmed.length;
+  }
+  const normalized = [];
+  for (let r = 0; r < rows.length; r++) {
+    const next = rows[r].slice(0, maxCol);
+    while (next.length < maxCol) next.push('');
+    normalized.push(next);
+  }
+  return normalized;
+}
+
+function pricingJoinNonEmpty(row) {
+  const parts = [];
+  const src = row || [];
+  for (let i = 0; i < src.length; i++) {
+    const text = pricingCellText(src[i]);
+    if (text) parts.push(text);
+  }
+  return parts.join(' · ');
+}
+
+function looksLikePricingSectionTitle(row) {
+  const first = pricingCellText(row && row[0]);
+  if (!first) return false;
+  if (pricingFilledCount(row) === 1) return true;
+  return /^\d+[\.、．]/.test(first) && pricingFilledCount(row) <= 2;
+}
+
+function looksLikePricingTableHeader(row) {
+  return pricingFilledCount(row) >= 3 && !looksLikePricingSectionTitle(row);
+}
+
+function looksLikePricingTermsRow(row) {
+  const filled = pricingFilledCount(row);
+  return filled >= 1 && filled <= 2 && !looksLikePricingSectionTitle(row);
+}
+
+function padPricingRowToHeaders(row, headers) {
+  const width = Math.max(headers.length, pricingTrimTrailingEmptyCells(row).length);
+  const next = [];
+  for (let i = 0; i < width; i++) next.push(pricingCellText(row[i]));
+  return next;
+}
+
+function parsePricingSheetValues(values) {
+  const rows = normalizePricingRows(values);
+  let cursor = 0;
+  while (cursor < rows.length && pricingRowIsEmpty(rows[cursor])) cursor += 1;
+
+  const title = cursor < rows.length ? pricingJoinNonEmpty(rows[cursor]) : '';
+  if (title) cursor += 1;
+  while (cursor < rows.length && pricingRowIsEmpty(rows[cursor])) cursor += 1;
+
+  let subtitle = '';
+  if (cursor < rows.length) {
+    const candidate = pricingJoinNonEmpty(rows[cursor]);
+    const numberedSection = /^\d+[\.、．]/.test(pricingCellText(rows[cursor][0]));
+    if (candidate && !numberedSection && !looksLikePricingTableHeader(rows[cursor])) {
+      subtitle = candidate;
+      cursor += 1;
+    }
+  }
+
+  const sections = [];
+  let current = null;
+
+  function startSection(sectionTitle) {
+    current = {
+      title: sectionTitle || '',
+      kind: 'unknown',
+      headers: [],
+      rows: [],
+      terms: [],
+    };
+    sections.push(current);
+  }
+
+  for (; cursor < rows.length; cursor++) {
+    const row = rows[cursor];
+    if (pricingRowIsEmpty(row)) continue;
+
+    if (looksLikePricingSectionTitle(row)) {
+      startSection(pricingJoinNonEmpty(row));
+      continue;
+    }
+
+    if (!current) startSection('');
+
+    if (current.kind !== 'terms' && current.headers.length === 0 && looksLikePricingTableHeader(row)) {
+      current.kind = 'table';
+      current.headers = pricingTrimTrailingEmptyCells(row);
+      continue;
+    }
+
+    if (current.kind === 'table' || current.headers.length > 0) {
+      current.kind = 'table';
+      current.rows.push(padPricingRowToHeaders(row, current.headers));
+      continue;
+    }
+
+    if (looksLikePricingTermsRow(row) || current.kind === 'terms') {
+      current.kind = 'terms';
+      const detailsParts = [];
+      for (let i = 1; i < row.length; i++) {
+        const text = pricingCellText(row[i]);
+        if (text) detailsParts.push(text);
+      }
+      current.terms.push({
+        term: pricingCellText(row[0]),
+        details: detailsParts.join(' · '),
+      });
+      continue;
+    }
+
+    current.kind = 'table';
+    current.headers = pricingTrimTrailingEmptyCells(row);
+  }
+
+  const kept = [];
+  for (let i = 0; i < sections.length; i++) {
+    const section = sections[i];
+    if (section.title || section.headers.length || section.rows.length || section.terms.length) {
+      kept.push(section);
+    }
+  }
+
+  return {
+    title: title,
+    subtitle: subtitle,
+    sections: kept,
+    rows: rows,
+  };
+}
+
+function readPricingSheet() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = findSheetByNameInsensitive(ss, PRICING_SHEET_NAME);
+  if (!sheet) {
+    return {
+      ok: false,
+      status: 404,
+      message: '未找到 Pricing 工作表。请确认 Google Sheet 中存在名为 Pricing 的标签页。',
+    };
+  }
+
+  const lastRow = sheet.getLastRow();
+  const lastCol = sheet.getLastColumn();
+  let values = [];
+  if (lastRow >= 1 && lastCol >= 1) {
+    values = sheet.getRange(1, 1, lastRow, lastCol).getDisplayValues();
+  }
+
+  const parsed = parsePricingSheetValues(values);
+  return {
+    ok: true,
+    source: 'sheets',
+    sheetName: sheet.getName(),
+    title: parsed.title,
+    subtitle: parsed.subtitle,
+    sections: parsed.sections,
+    rows: parsed.rows,
+    fetchedAt: new Date().toISOString(),
+  };
 }

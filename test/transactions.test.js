@@ -16,6 +16,7 @@ const {
   applyParentSyncPatch,
   parseScreenshotUrls,
   serializeScreenshotUrls,
+  resolveInitialCompanyAmount,
 } = require('../lib/transactions');
 const { buildScreenshotFileName } = require('../lib/screenshots');
 
@@ -303,6 +304,8 @@ test('Apps Script source creates Transactions sheet and never writes GoodSirReco
   assert.match(src, /action === 'updateTransaction'/);
   assert.match(src, /action === 'deleteTransaction'/);
   assert.match(src, /maybeLogInitialTransaction/);
+  assert.match(src, /companyReceivedAmount/);
+  assert.match(src, /resolveInitialCompanyAmount/);
   assert.match(src, /ACCOUNT_ID_COLUMN = 20/);
   assert.match(src, /getRange\(2, ACCOUNT_ID_COLUMN, lastRow - 1, 1\)\.getValues\(\)/);
   assert.doesNotMatch(src, /getRange\(2, ACCOUNT_ID_COLUMN[\s\S]{0,40}setValues/);
@@ -317,10 +320,21 @@ test('Apps Script source creates Transactions sheet and never writes GoodSirReco
   assert.match(appSrc, /requireScreenshot: false/);
   assert.match(appSrc, /补传首付截图/);
   assert.match(appSrc, /syncInitialBackfillChip/);
+  assert.match(appSrc, /prepareLegacyInitialBackfill/);
+  assert.match(appSrc, /lookupOfficialCompanyNet/);
+  assert.match(appSrc, /尚未写入公司实收流水，暂按订单成交价显示/);
   const htmlSrc = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
   assert.match(htmlSrc, /前往收支流水管理收款 \/ 退款与截图/);
   assert.match(htmlSrc, /id="edit-open-tx-btn">查看收支流水/);
   assert.match(htmlSrc, /补录首付（仅旧订单）/);
+  assert.match(htmlSrc, /客户成交价（含销售抽成）/);
+  assert.match(htmlSrc, /公司实收首付（扣抽成后实际到账）/);
+  assert.match(htmlSrc, /公司累计实收/);
+  assert.match(htmlSrc, /公司累计实退/);
+  assert.match(htmlSrc, /公司实收净额/);
+  assert.match(htmlSrc, /公司实收\/实退金额（正数）/);
+  assert.match(htmlSrc, /填公司实际到账或实际退出的金额（扣掉销售抽成），非客户标价。/);
+  assert.match(htmlSrc, /按定价重算/);
   assert.doesNotMatch(htmlSrc, /id="edit-screenshot"/);
   assert.doesNotMatch(htmlSrc, /收款截图上传 <span class="opt-badge" id="edit-screenshot-badge"/);
   const cssSrc = fs.readFileSync(path.join(__dirname, '..', 'public', 'css', 'style.css'), 'utf8');
@@ -653,6 +667,114 @@ test('Legacy local rows without Initial transactions still show baseline totals'
       }),
     });
     assert.equal(dupInitial.status, 409);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Initial company amount keeps 0 and only falls back to price when omitted', () => {
+  assert.equal(resolveInitialCompanyAmount({ price: 340 }, 270), 270);
+  assert.equal(resolveInitialCompanyAmount({ price: 340 }, 0), 0);
+  assert.equal(resolveInitialCompanyAmount({ price: 340, companyReceivedAmount: 0 }, undefined), 0);
+  assert.equal(resolveInitialCompanyAmount({ price: 340 }, undefined), 340);
+  assert.equal(resolveInitialCompanyAmount({ price: 340 }, null), 340);
+  assert.equal(resolveInitialCompanyAmount({ price: 340 }, ''), 340);
+});
+
+test('Paid orders store customer sale price separately from company net Initial cash', async () => {
+  const { dir, file } = createTempDbPath();
+  const screenshotDir = path.join(dir, 'screenshots');
+  const { server } = createApp({
+    adminAccounts: 'sir1:pass111',
+    sessionSecret: 'unit-test-secret',
+    screenshotDir,
+    storeOptions: {
+      storageMode: 'local',
+      localFilePath: file,
+      seedDemo: false,
+    },
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  async function createPaid(overrides) {
+    const res = await fetch(`${baseUrl}/api/records`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        name: '分账客户',
+        email: `${overrides.emailLocal}@example.com`,
+        plan: 'Claude',
+        planDetail: 'Pro',
+        price: 340,
+        currency: 'CNY',
+        paid: '是',
+        delivered: '否',
+        startDate: '09/12/2026',
+        nextRenewalDate: '09/01/2027',
+        warrantyTier: 'Yes',
+        paymentScreenshotData: TINY_PNG_BASE64,
+        paymentScreenshotMime: 'image/png',
+        ...overrides,
+      }),
+    });
+    return res;
+  }
+
+  let cookie = '';
+  try {
+    const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'sir1', password: 'pass111' }),
+    });
+    cookie = loginRes.headers.get('set-cookie')?.split(';')[0] || '';
+
+    const distinctRes = await createPaid({ emailLocal: 'split-net', companyReceivedAmount: 270 });
+    assert.equal(distinctRes.status, 201);
+    const distinct = (await distinctRes.json()).record;
+    assert.equal(distinct.price, 340);
+    const distinctTx = await fetch(`${baseUrl}/api/transactions?orderId=${encodeURIComponent(distinct.id)}`, {
+      headers: { Cookie: cookie },
+    });
+    const distinctBody = await distinctTx.json();
+    assert.equal(distinctBody.transactions.length, 1);
+    assert.equal(distinctBody.transactions[0].type, 'Initial');
+    assert.equal(distinctBody.transactions[0].amount, 270);
+    assert.equal(distinctBody.totalPaid, 270);
+    assert.equal(distinctBody.netReceived, 270);
+
+    const zeroRes = await createPaid({ emailLocal: 'split-zero', companyReceivedAmount: 0 });
+    assert.equal(zeroRes.status, 201);
+    const zero = (await zeroRes.json()).record;
+    assert.equal(zero.price, 340);
+    const zeroTx = await fetch(`${baseUrl}/api/transactions?orderId=${encodeURIComponent(zero.id)}`, {
+      headers: { Cookie: cookie },
+    });
+    const zeroBody = await zeroTx.json();
+    assert.equal(zeroBody.transactions[0].amount, 0);
+    assert.equal(zeroBody.totalPaid, 0);
+    assert.equal(zeroBody.netReceived, 0);
+
+    const omittedRes = await createPaid({ emailLocal: 'split-omit' });
+    assert.equal(omittedRes.status, 201);
+    const omitted = (await omittedRes.json()).record;
+    assert.equal(omitted.price, 340);
+    const omittedTx = await fetch(`${baseUrl}/api/transactions?orderId=${encodeURIComponent(omitted.id)}`, {
+      headers: { Cookie: cookie },
+    });
+    const omittedBody = await omittedTx.json();
+    assert.equal(omittedBody.transactions[0].amount, 340);
+    assert.equal(omittedBody.totalPaid, 340);
+    assert.equal(omittedBody.netReceived, 340);
+
+    const stored = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const storedDistinct = stored.find((row) => row.id === distinct.id);
+    assert.equal(storedDistinct.price, 340);
+    assert.equal(storedDistinct.companyReceivedAmount, undefined);
   } finally {
     await new Promise((resolve) => server.close(resolve));
     fs.rmSync(dir, { recursive: true, force: true });

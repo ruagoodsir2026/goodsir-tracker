@@ -330,6 +330,10 @@ test('Local API logs Initial, records Upgrade/Renewal/Refund, syncs parent order
     const created = (await createRes.json()).record;
     const originalShot = created.paymentScreenshot;
     assert.ok(originalShot);
+    assert.match(
+      originalShot,
+      /^\/uploads\/screenshots\/ledger\.claude%40goodsir\.vip\/2026-12_/
+    );
 
     const listed = await fetch(`${baseUrl}/api/transactions?orderId=${encodeURIComponent(created.id)}`, {
       headers: { Cookie: cookie },
@@ -366,6 +370,10 @@ test('Local API logs Initial, records Upgrade/Renewal/Refund, syncs parent order
     assert.equal(upgraded.transaction.type, 'Upgrade');
     assert.equal(upgraded.transaction.amount, 800);
     assert.match(upgraded.transaction.screenshotUrl, /2026-12-upgrade_/);
+    assert.match(
+      upgraded.transaction.screenshotUrl,
+      /^\/uploads\/screenshots\/ledger\.claude%40goodsir\.vip\/2026-12-upgrade_/
+    );
     assert.equal(upgraded.record.planDetail, 'Ultra');
     assert.equal(upgraded.record.nextRenewalDate, '13/01/2027');
     assert.equal(upgraded.record.paymentScreenshot, originalShot);
@@ -391,6 +399,10 @@ test('Local API logs Initial, records Upgrade/Renewal/Refund, syncs parent order
     const refunded = await refundRes.json();
     assert.equal(refunded.transaction.amount, 400);
     assert.match(refunded.transaction.screenshotUrl, /2026-12-refund_/);
+    assert.match(
+      refunded.transaction.screenshotUrl,
+      /^\/uploads\/screenshots\/ledger\.claude%40goodsir\.vip\/2026-12-refund_/
+    );
     assert.equal(refunded.transaction.screenshotUrls.length, 1);
 
     const multiShotRes = await fetch(`${baseUrl}/api/transactions`, {

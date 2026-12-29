@@ -1,5 +1,5 @@
 /**
- * GoodSir Tracker — Google Apps Script Serverless Backend (v14 · Transactions 流水)
+ * GoodSir Tracker — Google Apps Script Serverless Backend (v15 · Delivery Email screenshot folders)
  *
  * 零硬编码密码、零硬编码密钥！
  * 所有敏感配置均保存在 Apps Script 的「项目设置 → 脚本属性（Script Properties）」中：
@@ -7,7 +7,13 @@
  *   - TOKEN_SECRET（自动生成）：首次运行时自动生成随机 64 位密钥并写入脚本属性，无需手动填写
  *   - API_SECRET（可选）：仅本地 Node.js 服务端直连时需要
  *   - SCREENSHOT_FOLDER_ID（可选）：收款截图保存的 Google Drive 根文件夹 ID；未配置时自动创建/复用「GoodSir Payment Screenshots」
- *     截图按「买家邮箱 / 购买方案 - 具体计划 / YYYY-MM_订单ID_时间戳_随机后缀」分层保存，更新订单时保留历史月份文件
+ *     截图按「交付号邮箱 / YYYY-MM_订单或流水ID_时间戳_随机后缀」扁平保存；交付号邮箱为空时回退到 unassigned/<orderId>/
+ *     更新订单时保留历史月份文件与既有 Drive 链接，不迁移旧的「买家邮箱 / 方案」目录
+ *
+ * 部署清单 oauthScopes（见 google-apps-script/appsscript.json）必须同时包含：
+ *   - https://www.googleapis.com/auth/spreadsheets
+ *   - https://www.googleapis.com/auth/drive
+ * 缺少 Drive 范围时，收款/退款截图上传会因权限不足失败。
  *
  * 安全特性：
  * 1. Fail-Closed：未配置 ADMIN_ACCOUNTS 时拒绝任何登录，绝不回退默认弱密码
@@ -265,7 +271,19 @@ function doPost(e) {
         }
         const now = new Date().toISOString();
         const recordId = generateRecordId();
-        const screenshot = resolvePaymentScreenshot(validated.data, '', recordId);
+        const screenshot = resolvePaymentScreenshot(
+          {
+            deliveryEmail: validated.data.deliveryEmail,
+            paymentScreenshot: validated.data.paymentScreenshot,
+            paymentScreenshotData: validated.data.paymentScreenshotData,
+            paymentScreenshotMime: validated.data.paymentScreenshotMime,
+            startDate: validated.data.startDate,
+            id: recordId,
+            orderId: recordId,
+          },
+          '',
+          recordId
+        );
         if (!screenshot.ok) {
           return jsonResponse({
             ok: false,
@@ -917,7 +935,6 @@ function isSafePaymentScreenshotUrl(value) {
     if (segments.length === 1) {
       return /^[A-Za-z0-9._-]{1,120}$/.test(segments[0]);
     }
-    if (segments.length !== 3) return false;
     const folderOk = function (segment) {
       return (
         Boolean(segment) &&
@@ -927,7 +944,14 @@ function isSafePaymentScreenshotUrl(value) {
         /^[\w\u00C0-\uFFFF @._+\-]+$/.test(segment)
       );
     };
-    return folderOk(segments[0]) && folderOk(segments[1]) && /^[A-Za-z0-9._-]{1,120}$/.test(segments[2]);
+    const fileOk = function (segment) {
+      return /^[A-Za-z0-9._-]{1,120}$/.test(segment);
+    };
+    if (segments.length === 2) {
+      return folderOk(segments[0]) && fileOk(segments[1]);
+    }
+    if (segments.length !== 3) return false;
+    return folderOk(segments[0]) && folderOk(segments[1]) && fileOk(segments[2]);
   }
   return /^https:\/\/(drive\.google\.com|docs\.google\.com)\//i.test(url);
 }
@@ -1209,7 +1233,15 @@ function updateRecord(id, data, expectedUpdatedAt, actor) {
   }
 
   const screenshot = resolvePaymentScreenshot(
-    data,
+    {
+      deliveryEmail: data.deliveryEmail,
+      paymentScreenshot: data.paymentScreenshot,
+      paymentScreenshotData: data.paymentScreenshotData,
+      paymentScreenshotMime: data.paymentScreenshotMime,
+      startDate: data.startDate,
+      id: existing.id,
+      orderId: existing.id,
+    },
     existing.paymentScreenshot || '',
     existing.id
   );
@@ -1301,20 +1333,19 @@ function sanitizeFolderName(raw, fallback) {
   return name;
 }
 
-function buyerEmailFolderName(email) {
+function deliveryEmailFolderName(email) {
   const lower = String(email || '')
     .replace(/^\s+|\s+$/g, '')
     .toLowerCase();
-  if (!lower) return 'unknown-email';
-  return sanitizeFolderName(lower, 'unknown-email');
+  if (!lower) return '';
+  return sanitizeFolderName(lower, '');
 }
 
-function planFolderName(plan, planDetail) {
-  const planName = String(plan || '').replace(/^\s+|\s+$/g, '');
-  const detailName = String(planDetail || '').replace(/^\s+|\s+$/g, '');
-  if (!planName && !detailName) return 'unspecified-plan';
-  const combined = planName && detailName ? planName + ' - ' + detailName : planName || detailName;
-  return sanitizeFolderName(combined, 'unspecified-plan');
+function unassignedOrderFolderName(orderId) {
+  const safeId = String(orderId || '')
+    .replace(/[^A-Za-z0-9_-]/g, '')
+    .slice(0, 40);
+  return safeId || 'unknown-order';
 }
 
 function billingMonthKey(startDate) {
@@ -1334,8 +1365,13 @@ function getOrCreateChildFolder(parent, name) {
 
 function getScreenshotTargetFolder(data) {
   const root = getScreenshotFolder();
-  const emailFolder = getOrCreateChildFolder(root, buyerEmailFolderName(data && data.email));
-  return getOrCreateChildFolder(emailFolder, planFolderName(data && data.plan, data && data.planDetail));
+  const deliveryFolder = deliveryEmailFolderName(data && data.deliveryEmail);
+  if (deliveryFolder) {
+    return getOrCreateChildFolder(root, deliveryFolder);
+  }
+  const unassigned = getOrCreateChildFolder(root, 'unassigned');
+  const orderId = (data && (data.orderId || data.id)) || '';
+  return getOrCreateChildFolder(unassigned, unassignedOrderFolderName(orderId));
 }
 
 function detectScreenshotMime(bytes) {
@@ -1384,7 +1420,11 @@ function savePaymentScreenshotFile(data, recordId, kind) {
     return { ok: false, message: '收款截图仅支持 PNG / JPG / WebP 图片' };
   }
 
-  const folder = getScreenshotTargetFolder(data);
+  const folder = getScreenshotTargetFolder({
+    deliveryEmail: data && data.deliveryEmail,
+    orderId: (data && (data.orderId || data.id)) || recordId,
+    id: data && data.id,
+  });
   const safeId = String(recordId || 'shot').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) || 'shot';
   const kindToken = String(kind || '')
     .replace(/^\s+|\s+$/g, '')
@@ -2197,9 +2237,9 @@ function resolveTransactionScreenshots(data, record, transactionId, existingUrl)
       {
         paymentScreenshotData: shots[i].data,
         paymentScreenshotMime: shots[i].mime,
-        email: record.email,
-        plan: record.plan,
-        planDetail: (data && data.plan) || record.planDetail,
+        deliveryEmail: (record && record.deliveryEmail) || '',
+        orderId: record && record.id,
+        id: record && record.id,
         startDate: isoToDdMmYyyy(data && data.transactionDate) || record.startDate,
       },
       transactionId,

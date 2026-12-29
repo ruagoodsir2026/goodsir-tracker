@@ -589,7 +589,20 @@ function createApp(options = {}) {
               if (!updated) {
                 return sendJson(res, 404, { ok: false, message: '未找到该条流水。' });
               }
-              return sendJson(res, 200, { ok: true, transaction: updated, message: '已更新流水' });
+              const records = await store.list();
+              const record = records.find((r) => r.id === updated.orderId) || null;
+              const orderTx = await store.listTransactions({ orderId: updated.orderId });
+              const totals = computeOrderTotals(record, orderTx);
+              return sendJson(res, 200, {
+                ok: true,
+                transaction: updated,
+                record,
+                timeline: totals.timeline,
+                totalPaid: totals.totalPaid,
+                totalRefunded: totals.totalRefunded,
+                netReceived: totals.netReceived,
+                message: '已更新流水',
+              });
             }
             const allTx = await store.listTransactions();
             const existing = allTx.find((tx) => tx.id === txId);
@@ -617,6 +630,15 @@ function createApp(options = {}) {
             if (!record) {
               return sendJson(res, 404, { ok: false, message: '未找到对应订单。' });
             }
+            if (validated.data.type === 'Initial') {
+              const others = allTx.filter((tx) => tx.id !== txId);
+              if (hasInitialTransaction(others, record.id)) {
+                return sendJson(res, 409, {
+                  ok: false,
+                  message: '该订单已有首付流水，请勿重复补录。',
+                });
+              }
+            }
             const prepared = applyLocalTransactionScreenshots(
               validated.data,
               record,
@@ -634,7 +656,24 @@ function createApp(options = {}) {
               notes: prepared.notes,
               operator: session.username,
             });
-            return sendJson(res, 200, { ok: true, transaction: updated, message: '已更新流水' });
+            let updatedRecord = record;
+            const patch = applyParentSyncPatch(record, validated.data);
+            if (patch && typeof store.patchRecordFields === 'function') {
+              updatedRecord =
+                (await store.patchRecordFields(record.id, patch, { actor: session.username })) || record;
+            }
+            const orderTx = await store.listTransactions({ orderId: record.id });
+            const totals = computeOrderTotals(updatedRecord, orderTx);
+            return sendJson(res, 200, {
+              ok: true,
+              transaction: updated,
+              record: updatedRecord,
+              timeline: totals.timeline,
+              totalPaid: totals.totalPaid,
+              totalRefunded: totals.totalRefunded,
+              netReceived: totals.netReceived,
+              message: '已更新流水',
+            });
           }
 
           if (method === 'DELETE') {

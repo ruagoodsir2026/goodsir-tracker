@@ -2464,6 +2464,18 @@ function updateTransactionRow(id, payload, actor) {
   if (!record) {
     return { ok: false, status: 404, message: '未找到对应订单。' };
   }
+  if (validated.data.type === 'Initial') {
+    const others = [];
+    const orderTx = listTransactions(record.id);
+    for (let i = 0; i < orderTx.length; i++) {
+      if (String(orderTx[i].id || '').trim() !== String(existing.id || '').trim()) {
+        others.push(orderTx[i]);
+      }
+    }
+    if (hasInitialTransaction(others, record.id)) {
+      return { ok: false, status: 409, message: '该订单已有首付流水，请勿重复补录。' };
+    }
+  }
   const screenshot = resolveTransactionScreenshots(
     validated.data,
     record,
@@ -2484,7 +2496,7 @@ function updateTransactionRow(id, payload, actor) {
     accountId: existing.accountId || record.accountId || '',
     deliveryEmail: existing.deliveryEmail || record.deliveryEmail || '',
     type: validated.data.type,
-    plan: validated.data.plan || existing.plan || '',
+    plan: validated.data.plan,
     amount: validated.data.amount,
     currency: validated.data.currency || existing.currency || 'CNY',
     transactionDate: validated.data.transactionDate,
@@ -2507,7 +2519,19 @@ function updateTransactionRow(id, payload, actor) {
   }
   if (foundIdx === -1) return { ok: false, status: 404, message: '未找到该条流水。' };
   writeTransactionRow(sheet, foundIdx + 2, updated);
-  return { ok: true, transaction: updated, message: '已更新流水' };
+  const updatedRecord = syncParentOrderFromTransaction(record, validated.data, actor);
+  const refreshedTx = listTransactions(record.id);
+  const totals = computeOrderTotals(updatedRecord, refreshedTx);
+  return {
+    ok: true,
+    transaction: updated,
+    record: updatedRecord,
+    timeline: totals.timeline,
+    totalPaid: totals.totalPaid,
+    totalRefunded: totals.totalRefunded,
+    netReceived: totals.netReceived,
+    message: '已更新流水',
+  };
 }
 
 function deleteTransactionRow(id) {

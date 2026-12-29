@@ -201,6 +201,15 @@ test('Transaction validation keeps Amount positive and parent sync only for Upgr
   assert.equal(ok.data.transactionDate, '2026-12-18');
   assert.equal(ok.data.currency, 'CNY');
 
+  const zeroInitial = validateTransactionInput({
+    orderId: 'GS-1',
+    type: 'Initial',
+    amount: 0,
+    transactionDate: '2026-12-09',
+  });
+  assert.equal(zeroInitial.ok, true);
+  assert.equal(zeroInitial.data.amount, 0);
+
   const negative = validateTransactionInput({
     orderId: 'GS-1',
     type: 'Refund',
@@ -323,6 +332,11 @@ test('Apps Script source creates Transactions sheet and never writes GoodSirReco
   assert.match(appSrc, /prepareLegacyInitialBackfill/);
   assert.match(appSrc, /lookupOfficialCompanyNet/);
   assert.match(appSrc, /尚未写入公司实收流水，暂按订单成交价显示/);
+  assert.match(appSrc, /data-edit-tx=/);
+  assert.match(appSrc, /startEditTransaction/);
+  assert.match(appSrc, /已更新该条流水/);
+  assert.match(appSrc, /保存修改/);
+  assert.match(appSrc, /scrollTxModalToTop/);
   const htmlSrc = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
   assert.match(htmlSrc, /前往收支流水管理收款 \/ 退款与截图/);
   assert.match(htmlSrc, /id="edit-open-tx-btn">查看收支流水/);
@@ -335,10 +349,14 @@ test('Apps Script source creates Transactions sheet and never writes GoodSirReco
   assert.match(htmlSrc, /公司实收\/实退金额（正数）/);
   assert.match(htmlSrc, /填公司实际到账或实际退出的金额（扣掉销售抽成），非客户标价。/);
   assert.match(htmlSrc, /按定价重算/);
+  assert.match(htmlSrc, /id="tx-form-title">\+ 记一笔/);
+  assert.match(htmlSrc, /id="tx-cancel-edit-btn">取消编辑/);
+  assert.match(htmlSrc, /已有截图会自动保留/);
   assert.doesNotMatch(htmlSrc, /id="edit-screenshot"/);
   assert.doesNotMatch(htmlSrc, /收款截图上传 <span class="opt-badge" id="edit-screenshot-badge"/);
   const cssSrc = fs.readFileSync(path.join(__dirname, '..', 'public', 'css', 'style.css'), 'utf8');
   assert.match(cssSrc, /\.tx-type-selector \.toggle-chip input:checked \+ span/);
+  assert.match(cssSrc, /\.tx-event\.is-editing/);
 });
 
 test('Local API logs Initial, records Upgrade/Renewal/Refund, syncs parent order, and keeps original screenshot', async () => {
@@ -775,6 +793,197 @@ test('Paid orders store customer sale price separately from company net Initial 
     const storedDistinct = stored.find((row) => row.id === distinct.id);
     assert.equal(storedDistinct.price, 340);
     assert.equal(storedDistinct.companyReceivedAmount, undefined);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Local API edits an existing transaction amount, date, notes, and preserves screenshots', async () => {
+  const { dir, file } = createTempDbPath();
+  const screenshotDir = path.join(dir, 'screenshots');
+  const { server } = createApp({
+    adminAccounts: 'sir1:pass111',
+    sessionSecret: 'unit-test-secret',
+    screenshotDir,
+    storeOptions: {
+      storageMode: 'local',
+      localFilePath: file,
+      seedDemo: false,
+    },
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'sir1', password: 'pass111' }),
+    });
+    const cookie = loginRes.headers.get('set-cookie')?.split(';')[0] || '';
+
+    const createRes = await fetch(`${baseUrl}/api/records`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        name: '编辑流水客户',
+        email: 'edit-tx@example.com',
+        plan: 'Claude',
+        planDetail: 'Max',
+        price: 2999,
+        companyReceivedAmount: 2899,
+        currency: 'CNY',
+        paid: '是',
+        delivered: '是',
+        deliveryEmail: 'edit.claude@goodsir.vip',
+        accountStatus: 'ON',
+        startDate: '09/12/2026',
+        nextRenewalDate: '09/01/2027',
+        warrantyTier: 'Yes',
+        paymentScreenshotData: TINY_PNG_BASE64,
+        paymentScreenshotMime: 'image/png',
+      }),
+    });
+    assert.equal(createRes.status, 201);
+    const created = (await createRes.json()).record;
+
+    const listed = await fetch(`${baseUrl}/api/transactions?orderId=${encodeURIComponent(created.id)}`, {
+      headers: { Cookie: cookie },
+    });
+    const listedBody = await listed.json();
+    const initial = listedBody.transactions[0];
+    assert.equal(initial.type, 'Initial');
+    assert.equal(initial.amount, 2899);
+    const originalShots = [...(initial.screenshotUrls || [])];
+    assert.ok(originalShots.length >= 1);
+
+    const zeroRes = await fetch(`${baseUrl}/api/transactions/${encodeURIComponent(initial.id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        type: 'Initial',
+        amount: 0,
+        currency: 'CNY',
+        transactionDate: '2026-12-09',
+        plan: 'Max',
+        notes: '公司实收首付改为 0',
+        screenshotUrls: originalShots,
+      }),
+    });
+    assert.equal(zeroRes.status, 200);
+    const zeroBody = await zeroRes.json();
+    assert.equal(zeroBody.transaction.amount, 0);
+    assert.equal(zeroBody.transaction.type, 'Initial');
+    assert.deepEqual(zeroBody.transaction.screenshotUrls, originalShots);
+    assert.equal(zeroBody.totalPaid, 0);
+    assert.equal(zeroBody.totalRefunded, 0);
+    assert.equal(zeroBody.netReceived, 0);
+
+    const restoreRes = await fetch(`${baseUrl}/api/transactions/${encodeURIComponent(initial.id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        type: 'Initial',
+        amount: 2750,
+        currency: 'USD',
+        transactionDate: '2026-12-11',
+        plan: 'Max-edit',
+        notes: '更正公司实收首付与日期',
+      }),
+    });
+    assert.equal(restoreRes.status, 200);
+    const restored = await restoreRes.json();
+    assert.equal(restored.transaction.amount, 2750);
+    assert.equal(restored.transaction.currency, 'USD');
+    assert.equal(restored.transaction.transactionDate, '2026-12-11');
+    assert.equal(restored.transaction.plan, 'Max-edit');
+    assert.equal(restored.transaction.notes, '更正公司实收首付与日期');
+    assert.deepEqual(restored.transaction.screenshotUrls, originalShots);
+    assert.equal(restored.totalPaid, 2750);
+    assert.equal(restored.netReceived, 2750);
+
+    const upgradeRes = await fetch(`${baseUrl}/api/transactions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        orderId: created.id,
+        type: 'Upgrade',
+        amount: 800,
+        currency: 'CNY',
+        transactionDate: '2026-12-15',
+        plan: 'Ultra',
+        notes: 'upgrade before edit',
+        screenshots: [{ data: TINY_PNG_BASE64, mime: 'image/png', fileName: 'upgrade.png' }],
+      }),
+    });
+    assert.equal(upgradeRes.status, 201);
+    const upgraded = await upgradeRes.json();
+    const upgradeShots = [...(upgraded.transaction.screenshotUrls || [])];
+    assert.equal(upgradeShots.length, 1);
+
+    const editUpgradeRes = await fetch(
+      `${baseUrl}/api/transactions/${encodeURIComponent(upgraded.transaction.id)}`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify({
+          type: 'Upgrade',
+          amount: 650,
+          currency: 'CNY',
+          transactionDate: '2026-12-16',
+          plan: 'Ultra',
+          notes: 'edited upgrade amount and date',
+          screenshotUrls: upgradeShots,
+        }),
+      }
+    );
+    assert.equal(editUpgradeRes.status, 200);
+    const editedUpgrade = await editUpgradeRes.json();
+    assert.equal(editedUpgrade.transaction.amount, 650);
+    assert.equal(editedUpgrade.transaction.transactionDate, '2026-12-16');
+    assert.equal(editedUpgrade.transaction.notes, 'edited upgrade amount and date');
+    assert.deepEqual(editedUpgrade.transaction.screenshotUrls, upgradeShots);
+    assert.equal(editedUpgrade.totalPaid, 3400);
+    assert.equal(editedUpgrade.netReceived, 3400);
+
+    const appendEditRes = await fetch(
+      `${baseUrl}/api/transactions/${encodeURIComponent(upgraded.transaction.id)}`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify({
+          type: 'Upgrade',
+          amount: 650,
+          currency: 'CNY',
+          transactionDate: '2026-12-16',
+          plan: 'Ultra',
+          notes: 'edited upgrade amount and date',
+          screenshotUrls: upgradeShots,
+          appendScreenshots: true,
+          screenshots: [{ data: TINY_PNG_BASE64, mime: 'image/png', fileName: 'upgrade-extra.png' }],
+        }),
+      }
+    );
+    assert.equal(appendEditRes.status, 200);
+    const appendedEdit = await appendEditRes.json();
+    assert.equal(appendedEdit.transaction.screenshotUrls.length, 2);
+    assert.equal(appendedEdit.transaction.screenshotUrls[0], upgradeShots[0]);
+    assert.equal(appendedEdit.totalPaid, 3400);
+    assert.equal(appendedEdit.netReceived, 3400);
+
+    const after = await fetch(`${baseUrl}/api/transactions?orderId=${encodeURIComponent(created.id)}`, {
+      headers: { Cookie: cookie },
+    });
+    const afterBody = await after.json();
+    const editedInitial = afterBody.transactions.find((tx) => tx.id === initial.id);
+    assert.equal(editedInitial.amount, 2750);
+    assert.equal(editedInitial.notes, '更正公司实收首付与日期');
+    assert.deepEqual(editedInitial.screenshotUrls, originalShots);
+    assert.equal(afterBody.totalPaid, 3400);
+    assert.equal(afterBody.netReceived, 3400);
   } finally {
     await new Promise((resolve) => server.close(resolve));
     fs.rmSync(dir, { recursive: true, force: true });

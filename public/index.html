@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Noto+Serif+SC:wght@500;700;900&family=Playfair+Display:ital,wght@0,600;0,800;1,600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./css/style.css?v=19" />
+  <link rel="stylesheet" href="./css/style.css?v=20" />
 </head>
 <body>
   <!-- Toast Notifications -->
@@ -1234,10 +1234,12 @@
 
         <form id="tx-form" class="goodsir-form tx-form" novalidate>
           <div class="form-section-title">
-            <span>+ 记一笔</span>
+            <span id="tx-form-title">+ 记一笔</span>
+            <button type="button" class="btn btn-ghost btn-xs hidden" id="tx-cancel-edit-btn">取消编辑</button>
             <span class="section-rule"></span>
           </div>
           <input type="hidden" id="tx-order-id" />
+          <input type="hidden" id="tx-edit-id" />
 
           <div class="field-group">
             <label>类型 <span class="req-badge">必填</span></label>
@@ -1256,7 +1258,7 @@
               </label>
               <label class="toggle-chip hidden" id="tx-type-initial-chip">
                 <input type="radio" name="txType" value="Initial" />
-                <span>补录首付（仅旧订单）</span>
+                <span id="tx-type-initial-label">补录首付（仅旧订单）</span>
               </label>
             </div>
             <span class="field-error" data-tx-error-for="type"></span>
@@ -1307,6 +1309,7 @@
                   </button>
                 </div>
                 <p class="screenshot-hint">可一次选择或拖入多张聊天/转账截图。每张都会单独保存，不会覆盖订单原来的收款截图。</p>
+                <p class="screenshot-hint hidden" id="tx-edit-screenshot-note">已有截图会自动保留；新选择的文件会追加到这条流水，不会清空原截图。</p>
               </div>
               <input id="tx-append-screenshot" class="hidden" type="file" multiple accept="image/*" />
               <input id="tx-baseline-screenshot" class="hidden" type="file" multiple accept="image/*" />
@@ -1487,7 +1490,7 @@
     </div>
   </div>
 
-  <script src="./js/config.js?v=19" defer></script>
-  <script src="./js/app.js?v=19" defer></script>
+  <script src="./js/config.js?v=20" defer></script>
+  <script src="./js/app.js?v=20" defer></script>
 </body>
 </html>

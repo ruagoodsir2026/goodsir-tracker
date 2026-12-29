@@ -167,6 +167,7 @@ function createApp(options = {}) {
             paymentScreenshotMime: shot.mime,
             deliveryEmail: record.deliveryEmail || '',
             orderId: record.id,
+            plan: next.plan || record.planDetail || record.plan || '',
             startDate: isoToDdMmYyyy(next.transactionDate) || record.startDate,
           },
           { recordId: transactionId, kind: String(next.type || data.type || '').toLowerCase() }

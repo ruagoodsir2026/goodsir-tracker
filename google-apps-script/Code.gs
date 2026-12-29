@@ -7,7 +7,7 @@
  *   - TOKEN_SECRET（自动生成）：首次运行时自动生成随机 64 位密钥并写入脚本属性，无需手动填写
  *   - API_SECRET（可选）：仅本地 Node.js 服务端直连时需要
  *   - SCREENSHOT_FOLDER_ID（可选）：收款截图保存的 Google Drive 根文件夹 ID；未配置时自动创建/复用「GoodSir Payment Screenshots」
- *     截图按「交付号邮箱 / YYYY-MM_订单或流水ID_时间戳_随机后缀」扁平保存；交付号邮箱为空时回退到 unassigned/<orderId>/
+ *     截图按「交付号邮箱 / YYYY-MM[-类型][-计划]_订单或流水ID_时间戳_随机后缀」扁平保存；交付号邮箱为空时回退到 unassigned/<orderId>/
  *     更新订单时保留历史月份文件与既有 Drive 链接，不迁移旧的「买家邮箱 / 方案」目录
  *
  * 部署清单 oauthScopes（见 google-apps-script/appsscript.json）必须同时包含：
@@ -278,6 +278,8 @@ function doPost(e) {
             paymentScreenshotData: validated.data.paymentScreenshotData,
             paymentScreenshotMime: validated.data.paymentScreenshotMime,
             startDate: validated.data.startDate,
+            plan: validated.data.plan,
+            planDetail: validated.data.planDetail,
             id: recordId,
             orderId: recordId,
           },
@@ -1239,6 +1241,8 @@ function updateRecord(id, data, expectedUpdatedAt, actor) {
       paymentScreenshotData: data.paymentScreenshotData,
       paymentScreenshotMime: data.paymentScreenshotMime,
       startDate: data.startDate,
+      plan: data.plan,
+      planDetail: data.planDetail,
       id: existing.id,
       orderId: existing.id,
     },
@@ -1431,9 +1435,20 @@ function savePaymentScreenshotFile(data, recordId, kind) {
     .toLowerCase()
     .replace(/[^a-z0-9-]/g, '')
     .slice(0, 20);
+  const planSource = String((data && (data.planDetail || data.plan)) || '')
+    .replace(/^\s+|\s+$/g, '');
+  const planToken = planSource
+    .replace(/\s+/g, '-')
+    .replace(/[^A-Za-z0-9._-]/g, '')
+    .replace(/-+/g, '-')
+    .replace(/^[.\-_]+|[.\-_]+$/g, '')
+    .slice(0, 40);
   const monthKey = billingMonthKey(data && data.startDate);
+  let monthPart = monthKey;
+  if (kindToken) monthPart += '-' + kindToken;
+  if (planToken) monthPart += '-' + planToken;
   const fileName =
-    (kindToken ? monthKey + '-' + kindToken : monthKey) +
+    monthPart +
     '_' +
     safeId +
     '_' +
@@ -1454,7 +1469,7 @@ function savePaymentScreenshotFile(data, recordId, kind) {
 
 function resolvePaymentScreenshot(data, existingUrl, recordId) {
   if (data && data.paymentScreenshotData) {
-    return savePaymentScreenshotFile(data, recordId);
+    return savePaymentScreenshotFile(data, recordId, 'initial');
   }
   const incomingUrl = String((data && data.paymentScreenshot) || '').trim();
   if (incomingUrl) return { ok: true, url: incomingUrl };
@@ -2240,6 +2255,7 @@ function resolveTransactionScreenshots(data, record, transactionId, existingUrl)
         deliveryEmail: (record && record.deliveryEmail) || '',
         orderId: record && record.id,
         id: record && record.id,
+        plan: (data && data.plan) || (record && (record.planDetail || record.plan)) || '',
         startDate: isoToDdMmYyyy(data && data.transactionDate) || record.startDate,
       },
       transactionId,

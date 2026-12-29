@@ -56,16 +56,17 @@
 ```text
 GoodSir Payment Screenshots/
   tanaidchristine1@gmail.com/        ← 交付号邮箱（trim + 小写 + 去掉不安全文件夹字符）
-    2026-12_<recordId>_<timestamp>_<rand>.jpg
-    2026-12-upgrade_<txId>_<timestamp>_<rand>.png
-    2026-12-refund_<txId>_<timestamp>_<rand>.png
+    2026-12-initial-Max_<recordId>_<timestamp>_<rand>.jpg
+    2026-12-upgrade-Ultra_<txId>_<timestamp>_<rand>.png
+    2027-01-renewal-Ultra_<txId>_<timestamp>_<rand>.png
+    2026-12-refund-Pro_<txId>_<timestamp>_<rand>.png
   unassigned/
     GS-XXXX/                         ← 仅当交付号邮箱为空（例如尚未交付）
-      2026-12_<recordId>_<timestamp>_<rand>.png
+      2026-12-initial-Pro_<recordId>_<timestamp>_<rand>.png
 ```
 
 - 已存在的同名子文件夹会被复用，不会重复创建。
-- 文件名以账单月份 `YYYY-MM` 开头：优先取订单的 `方案开始时间` / `startDate`；该值为 `0` 或无效时，使用 `Asia/Hong_Kong`（UTC+8）的当前月份。流水截图会在月份后附加 `initial` / `upgrade` / `renewal` / `refund`。
+- 文件名以账单月份 `YYYY-MM` 开头：优先取订单的 `方案开始时间` / `startDate`；该值为 `0` 或无效时，使用 `Asia/Hong_Kong`（UTC+8）的当前月份。其后依次附加流水类型 `initial` / `upgrade` / `renewal` / `refund`，以及安全化后的具体计划名（如 `Max`、`Ultra`、`Ultra-5X`）；计划为空时省略该段。
 - 更新订单并上传新截图时，**不会删除或覆盖**以往月份的 Drive 文件；列 `AB` 只保存最新一张截图的链接。既有截图 URL 保持原样，旧的「买家邮箱 / 方案」路径仍可读取。
 - 上传文件保持私人权限（`DriveApp.Access.PRIVATE`, `DriveApp.Permission.NONE`）。
 - Apps Script 清单 `google-apps-script/appsscript.json` 的 `oauthScopes` 必须同时包含 `https://www.googleapis.com/auth/spreadsheets` 与 `https://www.googleapis.com/auth/drive`。

@@ -30,6 +30,8 @@ const {
   isSafeScreenshotRelativePath,
   screenshotRelativePathFromUrl,
   buildScreenshotRelativePath,
+  screenshotPlanToken,
+  buildScreenshotFileName,
 } = require('../lib/screenshots');
 const { parsePricingSheetValues, buildLocalPreviewPricing } = require('../lib/pricing');
 
@@ -380,14 +382,46 @@ test('Screenshot folder names, billing month, and nested paths are sanitized', (
   assert.equal(billingMonthKey('0'), currentBillingMonth());
   assert.equal(billingMonthKey(''), currentBillingMonth());
 
+  assert.equal(screenshotPlanToken('Max'), 'Max');
+  assert.equal(screenshotPlanToken('Ultra 5X'), 'Ultra-5X');
+  assert.equal(screenshotPlanToken('Pro 100'), 'Pro-100');
+  assert.equal(screenshotPlanToken(''), '');
+  assert.equal(screenshotPlanToken('   '), '');
+  assert.equal(
+    buildScreenshotFileName({
+      startDate: '09/12/2026',
+      recordId: 'TX-1',
+      ext: 'png',
+      timestamp: 1,
+      rand: 'abcd',
+      kind: 'initial',
+      plan: 'Max',
+    }),
+    '2026-12-initial-Max_TX-1_1_abcd.png'
+  );
+  assert.equal(
+    buildScreenshotFileName({
+      startDate: '10/12/2026',
+      recordId: 'TX-2',
+      ext: 'png',
+      timestamp: 2,
+      rand: 'efgh',
+      kind: 'upgrade',
+      plan: '',
+    }),
+    '2026-12-upgrade_TX-2_2_efgh.png'
+  );
+
   const deliveredPath = buildScreenshotRelativePath(
     {
       deliveryEmail: ' TanaidChristine1@Gmail.COM ',
+      plan: 'Claude',
+      planDetail: 'Max',
       startDate: '09/12/2026',
     },
-    { recordId: 'GS-1', ext: 'png', timestamp: 1, rand: 'abcd' }
+    { recordId: 'GS-1', ext: 'png', kind: 'initial' }
   );
-  assert.match(deliveredPath, /^tanaidchristine1@gmail\.com\/2026-12_GS-1_\d+_[a-f0-9]+\.png$/);
+  assert.match(deliveredPath, /^tanaidchristine1@gmail\.com\/2026-12-initial-Max_GS-1_\d+_[a-f0-9]+\.png$/);
 
   const fallbackPath = buildScreenshotRelativePath(
     {
@@ -450,11 +484,11 @@ test('Local screenshot store writes delivery-email folders and unassigned fallba
         planDetail: 'Max',
         startDate: '09/12/2026',
       },
-      { recordId: 'GS-NEST-1' }
+      { recordId: 'GS-NEST-1', kind: 'initial' }
     );
     assert.match(
       url,
-      /^\/uploads\/screenshots\/tanaidchristine1%40gmail\.com\/2026-12_GS-NEST-1_\d+_[a-f0-9]+\.png$/
+      /^\/uploads\/screenshots\/tanaidchristine1%40gmail\.com\/2026-12-initial-Max_GS-NEST-1_\d+_[a-f0-9]+\.png$/
     );
 
     const relativePath = screenshotRelativePathFromUrl(url);
@@ -464,7 +498,7 @@ test('Local screenshot store writes delivery-email folders and unassigned fallba
       path.relative(dir, savedPath),
       path.join('tanaidchristine1@gmail.com', path.basename(savedPath))
     );
-    assert.match(path.basename(savedPath), /^2026-12_GS-NEST-1_\d+_[a-f0-9]+\.png$/);
+    assert.match(path.basename(savedPath), /^2026-12-initial-Max_GS-NEST-1_\d+_[a-f0-9]+\.png$/);
 
     const fallbackUrl = store.save(
       {
@@ -508,13 +542,13 @@ test('Local screenshot store writes delivery-email folders and unassigned fallba
         planDetail: 'Ultra',
         startDate: '09/01/2027',
       },
-      { recordId: 'GS-NEST-1' }
+      { recordId: 'GS-NEST-1', kind: 'initial' }
     );
     const laterFiles = fs.readdirSync(path.join(dir, 'tanaidchristine1@gmail.com'));
     assert.equal(laterFiles.length, firstFiles.length + 1);
     assert.ok(store.resolveFile(screenshotRelativePathFromUrl(url)));
     assert.ok(store.resolveFile(screenshotRelativePathFromUrl(secondUrl)));
-    assert.match(path.basename(screenshotRelativePathFromUrl(secondUrl)), /^2027-01_/);
+    assert.match(path.basename(screenshotRelativePathFromUrl(secondUrl)), /^2027-01-initial-Ultra_/);
 
     const legacyDir = path.join(dir, 'shot@example.com', 'Claude - Pro');
     fs.mkdirSync(legacyDir, { recursive: true });
@@ -790,12 +824,12 @@ test('Warranty Tier and payment screenshot upload persist, and edits without a n
     assert.match(
       created.paymentScreenshot,
       new RegExp(
-        `^/uploads/screenshots/unassigned/${created.id}/2026-12_[A-Za-z0-9_-]+_\\d+_[a-f0-9]+\\.png$`
+        `^/uploads/screenshots/unassigned/${created.id}/2026-12-initial-Pro_[A-Za-z0-9_-]+_\\d+_[a-f0-9]+\\.png$`
       )
     );
     assert.equal(created.paymentScreenshotData, undefined);
     const createdRelative = screenshotRelativePathFromUrl(created.paymentScreenshot);
-    assert.ok(createdRelative.startsWith(`unassigned/${created.id}/2026-12_`));
+    assert.ok(createdRelative.startsWith(`unassigned/${created.id}/2026-12-initial-Pro_`));
     assert.ok(fs.existsSync(path.join(screenshotDir, createdRelative)));
 
     const imgRes = await fetch(`${baseUrl}${created.paymentScreenshot}`, {
@@ -857,7 +891,7 @@ test('Warranty Tier and payment screenshot upload persist, and edits without a n
     assert.match(
       replaced.paymentScreenshot,
       new RegExp(
-        `^/uploads/screenshots/unassigned/${created.id}/2027-01_[A-Za-z0-9_-]+_\\d+_[a-f0-9]+\\.png$`
+        `^/uploads/screenshots/unassigned/${created.id}/2027-01-initial-Max_[A-Za-z0-9_-]+_\\d+_[a-f0-9]+\\.png$`
       )
     );
     assert.notEqual(replaced.paymentScreenshot, created.paymentScreenshot);

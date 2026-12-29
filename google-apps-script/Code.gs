@@ -1978,7 +1978,7 @@ function buildBaselineInitial(record) {
     screenshotUrl: record.paymentScreenshot || '',
     screenshotUrls: parseScreenshotUrls(record.paymentScreenshot || ''),
     notes: '订单原始收款（尚未写入 Transactions）',
-    operator: record.updatedBy || '',
+    operator: '',
     createdAt: record.createdAt || '',
     synthetic: true,
   };

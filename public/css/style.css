@@ -3019,6 +3019,25 @@ code {
   gap: 8px;
 }
 
+.tx-type-selector .toggle-chip input:checked + span {
+  background: var(--green-tint);
+  color: var(--green);
+  border-color: var(--green);
+  box-shadow: 2px 2px 0px rgba(21, 59, 46, 0.25);
+}
+
+.tx-type-selector .toggle-chip input[value="Refund"]:checked + span {
+  background: var(--crimson-tint);
+  color: var(--crimson);
+  border-color: rgba(184, 59, 42, 0.55);
+  box-shadow: 2px 2px 0px rgba(184, 59, 42, 0.2);
+}
+
+.tx-type-selector .toggle-chip input:focus-visible + span {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+
 .tx-sync-toggle {
   display: flex;
   align-items: center;

@@ -131,6 +131,11 @@ test('Legacy paid orders use baseline Initial totals without double-counting a l
   assert.equal(legacyOnly.timeline.length, 1);
   assert.equal(legacyOnly.timeline[0].synthetic, true);
   assert.equal(legacyOnly.timeline[0].type, 'Initial');
+  assert.equal(legacyOnly.timeline[0].operator, '');
+  assert.equal(
+    computeOrderTotals({ ...record, updatedBy: 'sir2' }, []).timeline[0].operator,
+    ''
+  );
 
   const withUpgradeRefund = computeOrderTotals(record, [
     {
@@ -263,9 +268,12 @@ test('Apps Script source creates Transactions sheet and never writes GoodSirReco
   assert.doesNotMatch(src, /getRange\('T1:Z1'\)\.setValues/);
   assert.match(src, /kindToken \? monthKey \+ '-' \+ kindToken/);
   assert.match(src, /Screenshot URLs/);
+  assert.match(src, /operator: '',/);
   const appSrc = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'app.js'), 'utf8');
   assert.match(appSrc, /Array\.from\(txAppendInput\.files \|\| \[\]\)/);
   assert.match(appSrc, /appendScreenshots: true/);
+  const cssSrc = fs.readFileSync(path.join(__dirname, '..', 'public', 'css', 'style.css'), 'utf8');
+  assert.match(cssSrc, /\.tx-type-selector \.toggle-chip input:checked \+ span/);
 });
 
 test('Local API logs Initial, records Upgrade/Renewal/Refund, syncs parent order, and keeps original screenshot', async () => {

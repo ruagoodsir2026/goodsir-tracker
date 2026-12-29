@@ -1690,7 +1690,10 @@
       $('tx-total-paid').textContent = formatTxMoney(data.totalPaid || 0, currency);
       $('tx-total-refunded').textContent = formatTxMoney(data.totalRefunded || 0, currency);
       $('tx-net-received').textContent = formatTxMoney(data.netReceived || 0, currency);
-      renderTransactionTimeline(Array.isArray(data.timeline) ? data.timeline : [], currency);
+      const timeline = Array.isArray(data.timeline) ? data.timeline : [];
+      renderTransactionTimeline(timeline, currency);
+      const latestPlan = [...timeline].reverse().map((tx) => String(tx.plan || '').trim()).find(Boolean);
+      if (latestPlan && $('tx-plan')) $('tx-plan').value = latestPlan;
       if (data.summaries) state.txSummaries = data.summaries;
     } catch (err) {
       showToast(err.message || '流水加载失败', 'error');

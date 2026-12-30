@@ -59,6 +59,8 @@
 
 `Refund` 允许金额为 `¥0`，用于留下对账备注或截图；此时必须至少填写备注或附带一张截图。负数金额仍会被拒绝。
 
+已支付订单把 `账号状态` 从 `ON` 改为 `OFF` 时，如果该订单还没有任何 `Refund` 流水，必须同时登记关停退款：要么写入一笔大于 0 的退款（金额、日期，以及备注或截图），要么写入一笔 `¥0` 退款并选择无需退款原因。订单若已有退款记录，或原本就是 `OFF`，或尚未支付，则可直接保存关停。识别订单时使用交付号邮箱与方案，不使用 Account ID。
+
 新增已支付订单时，可勾选「关联旧单退款抵扣」：选择仍有可退余额的旧单，填写本次客户实际补付，系统自动计算旧单抵扣退款额，并同时写入新单 `Initial` 与旧单 `Refund`。界面和备注一律用 **交付号邮箱 · 购买方案 / 具体计划** 识别订单，内部绑定唯一 `Order ID`，因此同一登录邮箱下的 Claude / ChatGPT / Gemini 账号可以分开抵扣。若第二笔流水写入失败，会回滚第一笔流水，避免账本只写一半。
 
 ## 收款截图文件夹结构
@@ -85,7 +87,7 @@ GoodSir Payment Screenshots/
 
 ## 组织仓库部署步骤
 
-1. **配置 Google Sheet Apps Script（v17）**
+1. **配置 Google Sheet Apps Script（v18）**
    - 打开你的 Google Sheet → **扩展程序 → Apps Script**，将 [google-apps-script/Code.gs](./google-apps-script/Code.gs) 粘贴覆盖并保存。若项目显示清单文件，同步 [google-apps-script/appsscript.json](./google-apps-script/appsscript.json)，确认 `oauthScopes` 含 Spreadsheets 与 Drive。
    - 点击左侧齿轮 **项目设置（Project Settings）→ 脚本属性（Script Properties）→ 添加脚本属性**：
      - 属性名：`ADMIN_ACCOUNTS`

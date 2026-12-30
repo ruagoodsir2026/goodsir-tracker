@@ -26,6 +26,9 @@ const {
   resolveInitialCompanyAmount,
   buildOffsetInitialNotes,
   buildOffsetRefundTransaction,
+  parseShutdownRefund,
+  validateShutdownRefund,
+  buildShutdownRefundTransactionPayload,
 } = require('./lib/transactions');
 
 loadEnv();
@@ -226,6 +229,94 @@ function createApp(options = {}) {
       throw err;
     }
     return createdInitial;
+  }
+
+  function stripTransientRecordFields(data) {
+    const next = { ...(data || {}) };
+    delete next.shutdownRefund;
+    delete next.refundOffset;
+    delete next.expectedUpdatedAt;
+    return next;
+  }
+
+  async function prepareShutdownRefundOrReject(existing, nextRecord, body) {
+    const parsed = parseShutdownRefund(body);
+    const transactions =
+      existing && storeSupportsTransactions()
+        ? await store.listTransactions({ orderId: existing.id })
+        : [];
+    const checked = validateShutdownRefund({
+      existing,
+      next: nextRecord,
+      shutdownRefund: parsed,
+      transactions,
+    });
+    if (!checked.ok) {
+      return { ok: false, status: 400, message: checked.message, errors: checked.errors };
+    }
+    return { ok: true, ...checked };
+  }
+
+  async function restoreRecordAfterFailedShutdown(existing, actor) {
+    if (!existing || !existing.id) return;
+    await store.update(
+      existing.id,
+      stripTransientRecordFields({
+        name: existing.name,
+        email: existing.email,
+        wechat: existing.wechat,
+        telegram: existing.telegram,
+        phone: existing.phone,
+        plan: existing.plan,
+        planDetail: existing.planDetail,
+        price: existing.price,
+        currency: existing.currency,
+        paid: existing.paid,
+        delivered: existing.delivered,
+        deliveryEmail: existing.deliveryEmail,
+        accountStatus: existing.accountStatus,
+        startDate: existing.startDate,
+        nextRenewalDate: existing.nextRenewalDate,
+        warrantyTier: existing.warrantyTier,
+        paymentScreenshot: existing.paymentScreenshot || '',
+      }),
+      { actor: actor || existing.updatedBy || '' }
+    );
+  }
+
+  async function createShutdownRefundTransaction(record, shutdownData, actor) {
+    const payload = buildShutdownRefundTransactionPayload(record, shutdownData);
+    if (usesAppsScriptUploads) {
+      return store.addTransaction(
+        { ...payload, operator: actor },
+        { actor }
+      );
+    }
+    const validated = validateTransactionInput(payload);
+    if (!validated.ok) {
+      const err = new Error(validated.message);
+      err.statusCode = 400;
+      err.errors = validated.errors;
+      throw err;
+    }
+    const transactionId = generateTransactionId();
+    const prepared = applyLocalTransactionScreenshots(validated.data, record, transactionId);
+    return store.addTransaction({
+      id: transactionId,
+      orderId: record.id,
+      accountId: record.accountId || '',
+      deliveryEmail: record.deliveryEmail || '',
+      type: prepared.type,
+      plan: prepared.plan || record.planDetail || record.plan || '',
+      amount: prepared.amount,
+      currency: prepared.currency || record.currency || 'CNY',
+      transactionDate: prepared.transactionDate,
+      screenshotUrl: serializeScreenshotUrls(prepared.screenshotUrls),
+      screenshotUrls: prepared.screenshotUrls || [],
+      notes: prepared.notes || '',
+      operator: actor,
+      createdAt: new Date().toISOString(),
+    });
   }
 
   async function prepareRefundOffsetOrReject(body, validatedRecord) {
@@ -549,12 +640,26 @@ function createApp(options = {}) {
               typeof body.expectedUpdatedAt === 'string' && body.expectedUpdatedAt.trim()
                 ? body.expectedUpdatedAt.trim()
                 : null;
-            let payload = validated.data;
+            const shutdownPrep = await prepareShutdownRefundOrReject(
+              existing,
+              validated.data,
+              body
+            );
+            if (!shutdownPrep.ok) {
+              return sendJson(res, shutdownPrep.status, {
+                ok: false,
+                message: shutdownPrep.message,
+                errors: shutdownPrep.errors,
+              });
+            }
+            let payload = stripTransientRecordFields(validated.data);
             if (!usesAppsScriptUploads) {
               payload = applyLocalScreenshotUpload(payload, screenshotStore, {
                 existingUrl: existing ? existing.paymentScreenshot || '' : '',
                 recordId: id,
               });
+            } else if (shutdownPrep.required && body.shutdownRefund) {
+              payload.shutdownRefund = body.shutdownRefund;
             }
             const updated = await store.update(id, payload, {
               expectedUpdatedAt,
@@ -565,6 +670,22 @@ function createApp(options = {}) {
                 ok: false,
                 message: '未找到该条记录。',
               });
+            }
+            if (!usesAppsScriptUploads && shutdownPrep.required && shutdownPrep.data) {
+              try {
+                await createShutdownRefundTransaction(updated, shutdownPrep.data, session.username);
+              } catch (txErr) {
+                try {
+                  await restoreRecordAfterFailedShutdown(existing, session.username);
+                } catch (rollbackErr) {
+                  console.error('[GoodSir] 回滚关停订单失败:', rollbackErr.message);
+                }
+                return sendJson(res, txErr.statusCode || 500, {
+                  ok: false,
+                  message: txErr.message || '关停退款流水写入失败，已回滚账号状态',
+                  errors: txErr.errors,
+                });
+              }
             }
             await maybeLogInitialTransaction(updated, session.username, payload.companyReceivedAmount);
             return sendJson(res, 200, {

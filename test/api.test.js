@@ -696,6 +696,11 @@ test('End-to-end 4-admin auth, CRUD with deliveryEmail/accountStatus/nextRenewal
         startDate: '09/12/2026',
         nextRenewalDate: '12/12/2026',
         expectedUpdatedAt: initialUpdatedAt,
+        shutdownRefund: {
+          mode: 'no_refund',
+          reason: '到期未续费',
+          transactionDate: '2026-12-30',
+        },
       }),
     });
     assert.equal(update1.status, 200);

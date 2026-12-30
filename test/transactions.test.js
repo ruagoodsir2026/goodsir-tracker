@@ -319,7 +319,10 @@ test('Apps Script source creates Transactions sheet and never writes GoodSirReco
   assert.match(src, /¥0 退款需填写备注或上传截图/);
   assert.match(src, /退款抵扣转入新单/);
   assert.match(src, /旧单退款抵扣写入失败，已回滚首付流水/);
-  assert.match(src, /v17 · Zero-amount refunds and linked old-order refund offsets/);
+  assert.match(src, /v18 · Require refund logging when shutting down a paid ON account/);
+  assert.match(src, /shutdownRefund/);
+  assert.match(src, /关停无需退款：/);
+  assert.match(src, /已支付订单从 ON 关停为 OFF 时/);
   assert.match(src, /ACCOUNT_ID_COLUMN = 20/);
   assert.match(src, /getRange\(2, ACCOUNT_ID_COLUMN, lastRow - 1, 1\)\.getValues\(\)/);
   assert.doesNotMatch(src, /getRange\(2, ACCOUNT_ID_COLUMN[\s\S]{0,40}setValues/);

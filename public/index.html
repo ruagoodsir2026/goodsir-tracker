@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Noto+Serif+SC:wght@500;700;900&family=Playfair+Display:ital,wght@0,600;0,800;1,600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./css/style.css?v=20" />
+  <link rel="stylesheet" href="./css/style.css?v=21" />
 </head>
 <body>
   <!-- Toast Notifications -->
@@ -512,6 +512,60 @@
                 <span class="field-error" data-error-for="paymentScreenshot"></span>
               </div>
 
+              <div class="field-group field-span-2 hidden" id="reg-refund-offset-toggle-group">
+                <label class="tx-sync-toggle refund-offset-toggle">
+                  <input type="checkbox" id="reg-refund-offset-enabled" name="refundOffsetEnabled" />
+                  <span>关联旧单退款抵扣</span>
+                </label>
+                <p class="field-helper">用旧单可退余额抵扣本单公司实收首付。系统按订单 ID 绑定，界面以交付号邮箱和购买方案识别，避免同一邮箱下多个 Claude / ChatGPT / Gemini 账号互相串单。</p>
+              </div>
+
+              <div id="reg-refund-offset-box" class="conditional-box field-span-2 hidden">
+                <div class="conditional-box-title">旧单退款抵扣</div>
+                <div class="form-grid">
+                  <div class="field-group field-span-2">
+                    <label for="reg-refund-offset-source">
+                      抵扣来源旧单 <span class="req-badge">必填</span>
+                    </label>
+                    <select id="reg-refund-offset-source" name="refundOffsetSourceOrderId">
+                      <option value="">请选择仍有可退余额的旧单</option>
+                    </select>
+                    <span class="field-error" data-error-for="sourceOrderId"></span>
+                  </div>
+                  <div class="field-group">
+                    <label for="reg-refund-offset-cash">
+                      本次客户实际补付 (¥) <span class="req-badge">必填</span>
+                    </label>
+                    <input
+                      id="reg-refund-offset-cash"
+                      name="refundOffsetCashPaid"
+                      type="number"
+                      min="0"
+                      step="any"
+                      inputmode="decimal"
+                      value="0"
+                    />
+                    <p class="field-helper">须大于或等于 0，且小于公司实收首付。</p>
+                    <span class="field-error" data-error-for="cashPaidAmount"></span>
+                  </div>
+                  <div class="field-group">
+                    <label for="reg-refund-offset-amount">旧单抵扣退款额 (¥)</label>
+                    <input
+                      id="reg-refund-offset-amount"
+                      name="refundOffsetAmount"
+                      type="number"
+                      min="0"
+                      step="any"
+                      inputmode="decimal"
+                      readonly
+                    />
+                    <p class="field-helper">自动计算：公司实收首付 − 本次客户实际补付。</p>
+                    <span class="field-error" data-error-for="offsetAmount"></span>
+                  </div>
+                </div>
+                <span class="field-error" data-error-for="refundOffset"></span>
+              </div>
+
               <!-- Conditional Delivery Fields (Visible only when 是否交付 === 是) -->
               <div id="reg-delivery-extra" class="conditional-box field-span-2 hidden">
                 <div class="conditional-box-title">交付账号信息</div>
@@ -598,6 +652,14 @@
                 />
                 <span class="field-error" data-error-for="nextRenewalDate"></span>
               </div>
+            </div>
+
+            <div id="reg-refund-offset-preview" class="refund-offset-preview hidden" aria-live="polite">
+              <div class="refund-offset-preview-title">抵扣预览</div>
+              <p id="reg-refund-offset-preview-old">旧单 —</p>
+              <p id="reg-refund-offset-preview-new">新单 —</p>
+              <p id="reg-refund-offset-preview-cash">本次净增现金：—</p>
+              <p id="reg-refund-offset-preview-warn" class="refund-offset-preview-warn hidden"></p>
             </div>
 
             <div class="form-footer">
@@ -1268,7 +1330,7 @@
             <div class="field-group">
               <label for="tx-amount">公司实收/实退金额（正数） <span class="req-badge">必填</span></label>
               <input id="tx-amount" name="amount" type="number" min="0" step="any" inputmode="decimal" placeholder="退款也请填正数" required />
-              <p class="field-helper">填公司实际到账或实际退出的金额（扣掉销售抽成），非客户标价。</p>
+              <p class="field-helper">填公司实际到账或实际退出的金额（扣掉销售抽成），非客户标价。退款可填 ¥0，用于留下对账备注或截图。</p>
               <span class="field-error" data-tx-error-for="amount"></span>
             </div>
             <div class="field-group">
@@ -1289,8 +1351,9 @@
               <input id="tx-currency" name="currency" type="text" list="currency-options" value="CNY" maxlength="12" />
             </div>
             <div class="field-group field-span-2">
-              <label for="tx-notes">备注 <span class="opt-badge">选填</span></label>
+              <label for="tx-notes">备注 <span class="opt-badge" id="tx-notes-badge">选填</span></label>
               <input id="tx-notes" name="notes" type="text" maxlength="500" placeholder="例如 Mid-cycle upgrade Max -> Ultra" />
+              <span class="field-error" data-tx-error-for="notes"></span>
             </div>
             <div class="field-group field-span-2">
               <label for="tx-screenshot">收款 / 退款截图 <span class="opt-badge">可多选</span></label>
@@ -1490,7 +1553,7 @@
     </div>
   </div>
 
-  <script src="./js/config.js?v=20" defer></script>
-  <script src="./js/app.js?v=20" defer></script>
+  <script src="./js/config.js?v=21" defer></script>
+  <script src="./js/app.js?v=21" defer></script>
 </body>
 </html>

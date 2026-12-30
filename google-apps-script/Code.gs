@@ -1,5 +1,5 @@
 /**
- * GoodSir Tracker — Google Apps Script Serverless Backend (v16 · Customer sale price vs company net received)
+ * GoodSir Tracker — Google Apps Script Serverless Backend (v17 · Zero-amount refunds and linked old-order refund offsets)
  *
  * 零硬编码密码、零硬编码密钥！
  * 所有敏感配置均保存在 Apps Script 的「项目设置 → 脚本属性（Script Properties）」中：
@@ -256,8 +256,23 @@ function doPost(e) {
               errors: { paymentScreenshot: '已支付订单必须上传收款截图' },
             });
           }
+          const refundOffset = parseRefundOffset(req.record || req);
+          if (refundOffset) {
+            const offsetCheck = validateRefundOffsetForCreate(prepared.record, refundOffset);
+            if (!offsetCheck.ok) {
+              return jsonResponse({
+                ok: false,
+                status: 400,
+                message: offsetCheck.message,
+                errors: offsetCheck.errors,
+              });
+            }
+          }
           const created = createRecordRow(prepared.record);
-          maybeLogInitialTransaction(created, actor);
+          const logged = maybeLogInitialTransaction(created, actor, refundOffset);
+          if (logged && logged.ok === false) {
+            return jsonResponse(logged);
+          }
           return jsonResponse({ ok: true, record: created });
         }
         const validated = validateRecordInput(req.data || req);
@@ -332,8 +347,23 @@ function doPost(e) {
         ) {
           record.companyReceivedAmount = validated.data.companyReceivedAmount;
         }
+        const refundOffset = parseRefundOffset(req.data || req);
+        if (refundOffset) {
+          const offsetCheck = validateRefundOffsetForCreate(record, refundOffset);
+          if (!offsetCheck.ok) {
+            return jsonResponse({
+              ok: false,
+              status: 400,
+              message: offsetCheck.message,
+              errors: offsetCheck.errors,
+            });
+          }
+        }
         createRecordRow(record);
-        maybeLogInitialTransaction(record, actor);
+        const logged = maybeLogInitialTransaction(record, actor, refundOffset);
+        if (logged && logged.ok === false) {
+          return jsonResponse(logged);
+        }
         return jsonResponse({
           ok: true,
           record: record,
@@ -2206,6 +2236,15 @@ function validateTransactionInput(payload, existingScreenshot) {
   if (screenshots.length + (appendScreenshots ? existingCount : screenshotUrls.length) > 8) {
     errors.screenshotUrl = '每笔流水最多 8 张截图';
   }
+  if (type === 'Refund' && amount === 0) {
+    const hasNotes = Boolean(notes);
+    const hasNewShots = screenshots.length > 0;
+    const hasUrls = screenshotUrls.length > 0;
+    const hasExisting = existingCount > 0;
+    if (!hasNotes && !hasNewShots && !hasUrls && !hasExisting) {
+      errors.notes = '¥0 退款需填写备注或上传截图，以免误记空白流水';
+    }
+  }
   for (let i = 0; i < screenshots.length; i++) {
     if (screenshots[i].data.length > 3600000) {
       errors.screenshotUrl = '截图过大，请压缩后再上传';
@@ -2310,11 +2349,204 @@ function resolveInitialCompanyAmount(record, companyReceivedAmount) {
   return roundMoney((record && record.price) || 0);
 }
 
-function maybeLogInitialTransaction(record, actor) {
+function orderSignInEmail(record) {
+  if (!record) return '';
+  const deliveryEmail = String(record.deliveryEmail || '').replace(/^\s+|\s+$/g, '');
+  if (deliveryEmail) return deliveryEmail;
+  return String(record.email || '').replace(/^\s+|\s+$/g, '');
+}
+
+function orderPlanLabel(record) {
+  if (!record) return '';
+  const plan = String(record.plan || '').replace(/^\s+|\s+$/g, '');
+  const detail = String(record.planDetail || '').replace(/^\s+|\s+$/g, '');
+  if (plan && detail) {
+    if (plan === 'TBD') return detail;
+    return plan + ' ' + detail;
+  }
+  return detail || plan;
+}
+
+function formatOrderCrossRef(record) {
+  const email = orderSignInEmail(record) || '未填交付号邮箱';
+  const plan = orderPlanLabel(record) || '未填方案';
+  return email + ' (' + plan + ')';
+}
+
+function remainingRefundableNet(record, transactions) {
+  return computeOrderTotals(record, transactions).netReceived;
+}
+
+function parseRefundOffset(payload) {
+  const raw = payload && payload.refundOffset;
+  if (raw === undefined || raw === null || raw === '') return null;
+  if (typeof raw !== 'object' || Object.prototype.toString.call(raw) === '[object Array]') {
+    return { invalid: true };
+  }
+  return {
+    sourceOrderId: String(raw.sourceOrderId || '').replace(/^\s+|\s+$/g, ''),
+    offsetAmount: raw.offsetAmount,
+    cashPaidAmount: raw.cashPaidAmount,
+  };
+}
+
+function parseMoneyField(value) {
+  if (value === '' || value === null || value === undefined) return { omitted: true, value: null };
+  const parsed = Number(value);
+  if (!isFinite(parsed)) return { omitted: false, value: null, invalid: true };
+  return { omitted: false, value: roundMoney(parsed) };
+}
+
+function validateRefundOffset(options) {
+  const refundOffset = options && options.refundOffset;
+  const paid = options && options.paid;
+  const newInitialAmount = options && options.newInitialAmount;
+  const sourceRecord = options && options.sourceRecord;
+  const sourceTransactions = (options && options.sourceTransactions) || [];
+  const errors = {};
+  if (!refundOffset || refundOffset.invalid) {
+    errors.refundOffset = '退款抵扣信息无效';
+    return { ok: false, errors: errors, message: errors.refundOffset };
+  }
+  if (paid !== '是') {
+    errors.refundOffset = '只有已支付订单才能关联旧单退款抵扣';
+  }
+
+  const sourceOrderId = String(refundOffset.sourceOrderId || '').replace(/^\s+|\s+$/g, '');
+  if (!sourceOrderId) errors.sourceOrderId = '请选择要抵扣的旧订单';
+
+  const offsetParsed = parseMoneyField(refundOffset.offsetAmount);
+  const cashParsed = parseMoneyField(refundOffset.cashPaidAmount);
+  let offsetAmount;
+  let cashPaidAmount;
+  if (offsetParsed.omitted || offsetParsed.invalid || offsetParsed.value <= 0) {
+    errors.offsetAmount = '旧单抵扣退款额需大于 0';
+  } else {
+    offsetAmount = offsetParsed.value;
+  }
+  if (cashParsed.omitted) {
+    cashPaidAmount = 0;
+  } else if (cashParsed.invalid || cashParsed.value < 0) {
+    errors.cashPaidAmount = '本次客户实际补付需为大于或等于 0 的数字';
+  } else {
+    cashPaidAmount = cashParsed.value;
+  }
+
+  const initialAmount = roundMoney(newInitialAmount || 0);
+  if (
+    offsetAmount !== undefined &&
+    cashPaidAmount !== undefined &&
+    Math.abs(initialAmount - offsetAmount - cashPaidAmount) >= 0.01
+  ) {
+    errors.cashPaidAmount = '公司实收首付必须等于旧单抵扣退款额加本次客户实际补付';
+  }
+
+  if (sourceOrderId && !sourceRecord) {
+    errors.sourceOrderId = '未找到要抵扣的旧订单';
+  }
+
+  let sourceRemainingNet;
+  if (sourceRecord) {
+    sourceRemainingNet = remainingRefundableNet(sourceRecord, sourceTransactions);
+    if (offsetAmount !== undefined && offsetAmount > sourceRemainingNet) {
+      errors.offsetAmount = '旧单可退余额不足（当前可退 ¥' + sourceRemainingNet + '）';
+    }
+  }
+
+  const keys = Object.keys(errors);
+  if (keys.length > 0) {
+    return { ok: false, errors: errors, message: errors[keys[0]] };
+  }
+  return {
+    ok: true,
+    data: {
+      sourceOrderId: sourceOrderId,
+      offsetAmount: offsetAmount,
+      cashPaidAmount: cashPaidAmount,
+      newInitialAmount: initialAmount,
+      sourceRemainingNet: sourceRemainingNet,
+    },
+  };
+}
+
+function validateRefundOffsetForCreate(record, refundOffset) {
+  const sourceOrderId = refundOffset && refundOffset.sourceOrderId;
+  const sourceRecord = sourceOrderId ? findRecordById(sourceOrderId) : null;
+  const sourceTx = sourceRecord ? listTransactions(sourceRecord.id) : [];
+  return validateRefundOffset({
+    refundOffset: refundOffset,
+    paid: record && record.paid,
+    newInitialAmount: resolveInitialCompanyAmount(record, record && record.companyReceivedAmount),
+    sourceRecord: sourceRecord,
+    sourceTransactions: sourceTx,
+  });
+}
+
+function buildOffsetInitialNotes(sourceRecord, offsetAmount, cashPaidAmount, userNotes) {
+  const auto =
+    '含旧单 ' +
+    formatOrderCrossRef(sourceRecord) +
+    ' 退款抵扣 ¥' +
+    roundMoney(offsetAmount) +
+    ' + 实付 ¥' +
+    roundMoney(cashPaidAmount);
+  const extra = String(userNotes || '').replace(/^\s+|\s+$/g, '');
+  if (!extra || extra === '订单首付') return auto;
+  if (extra.indexOf(auto) !== -1) return extra;
+  return auto + '；' + extra;
+}
+
+function buildOffsetRefundNotes(newRecord) {
+  return '退款抵扣转入新单 ' + formatOrderCrossRef(newRecord);
+}
+
+function writeNewTransaction(tx) {
+  const sheet = ensureTransactionsSheet();
+  const nextRow = Math.max(sheet.getLastRow() + 1, 2);
+  writeTransactionRow(sheet, nextRow, tx);
+  return tx;
+}
+
+function maybeLogInitialTransaction(record, actor, refundOffset) {
   if (!record || record.paid !== '是') return null;
   const existing = listTransactions(record.id);
   if (hasInitialTransaction(existing, record.id)) return null;
-  const tx = {
+
+  if (!refundOffset) {
+    const tx = {
+      id: generateTransactionId(),
+      orderId: record.id,
+      accountId: record.accountId || '',
+      deliveryEmail: record.deliveryEmail || '',
+      type: 'Initial',
+      plan: record.planDetail || record.plan || '',
+      amount: resolveInitialCompanyAmount(record, record.companyReceivedAmount),
+      currency: record.currency || 'CNY',
+      transactionDate: recordDateToIso(record),
+      screenshotUrl: record.paymentScreenshot || '',
+      screenshotUrls: parseScreenshotUrls(record.paymentScreenshot || ''),
+      notes: '订单首付',
+      operator: actor || record.updatedBy || '',
+      createdAt: new Date().toISOString(),
+    };
+    writeNewTransaction(tx);
+    return { ok: true, transaction: tx };
+  }
+
+  const checked = validateRefundOffsetForCreate(record, refundOffset);
+  if (!checked.ok) {
+    deleteRecord(record.id);
+    return {
+      ok: false,
+      status: 400,
+      message: checked.message,
+      errors: checked.errors,
+    };
+  }
+
+  const sourceRecord = findRecordById(checked.data.sourceOrderId);
+  const shot = record.paymentScreenshot || '';
+  const initial = {
     id: generateTransactionId(),
     orderId: record.id,
     accountId: record.accountId || '',
@@ -2324,16 +2556,50 @@ function maybeLogInitialTransaction(record, actor) {
     amount: resolveInitialCompanyAmount(record, record.companyReceivedAmount),
     currency: record.currency || 'CNY',
     transactionDate: recordDateToIso(record),
-    screenshotUrl: record.paymentScreenshot || '',
-    screenshotUrls: parseScreenshotUrls(record.paymentScreenshot || ''),
-    notes: '订单首付',
+    screenshotUrl: shot,
+    screenshotUrls: parseScreenshotUrls(shot),
+    notes: buildOffsetInitialNotes(
+      sourceRecord,
+      checked.data.offsetAmount,
+      checked.data.cashPaidAmount
+    ),
     operator: actor || record.updatedBy || '',
     createdAt: new Date().toISOString(),
   };
-  const sheet = ensureTransactionsSheet();
-  const nextRow = Math.max(sheet.getLastRow() + 1, 2);
-  writeTransactionRow(sheet, nextRow, tx);
-  return tx;
+  writeNewTransaction(initial);
+
+  try {
+    const refundTx = {
+      id: generateTransactionId(),
+      orderId: sourceRecord.id,
+      accountId: sourceRecord.accountId || '',
+      deliveryEmail: sourceRecord.deliveryEmail || '',
+      type: 'Refund',
+      plan: sourceRecord.planDetail || sourceRecord.plan || '',
+      amount: checked.data.offsetAmount,
+      currency: sourceRecord.currency || record.currency || 'CNY',
+      transactionDate: recordDateToIso(record),
+      screenshotUrl: shot,
+      screenshotUrls: parseScreenshotUrls(shot),
+      notes: buildOffsetRefundNotes(record),
+      operator: actor || record.updatedBy || '',
+      createdAt: new Date().toISOString(),
+    };
+    writeNewTransaction(refundTx);
+  } catch (err) {
+    try {
+      deleteTransactionRow(initial.id);
+    } catch (rollbackErr) {}
+    try {
+      deleteRecord(record.id);
+    } catch (rollbackErr) {}
+    return {
+      ok: false,
+      status: 500,
+      message: '旧单退款抵扣写入失败，已回滚首付流水',
+    };
+  }
+  return { ok: true, transaction: initial };
 }
 
 function syncParentOrderFromTransaction(record, data, actor) {

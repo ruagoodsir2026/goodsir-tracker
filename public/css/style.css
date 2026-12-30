@@ -3018,6 +3018,52 @@ code {
   gap: 8px 12px;
 }
 
+.refund-offset-toggle {
+  margin-bottom: 4px;
+}
+
+.refund-offset-preview {
+  margin: 8px 0 16px;
+  padding: 14px 16px;
+  border: 1px solid rgba(21, 59, 46, 0.22);
+  border-left: 4px solid var(--gold);
+  border-radius: var(--radius-md);
+  background: linear-gradient(180deg, #fffaf0 0%, #fffdf9 100%);
+}
+
+.refund-offset-preview-title {
+  font-size: 0.8rem;
+  font-weight: 800;
+  color: var(--green);
+  margin-bottom: 8px;
+}
+
+.refund-offset-preview p {
+  margin: 0 0 6px;
+  color: var(--ink);
+  font-size: 0.9rem;
+}
+
+.refund-offset-preview p:last-of-type,
+.refund-offset-preview #reg-refund-offset-preview-cash {
+  margin-bottom: 0;
+}
+
+.refund-offset-preview #reg-refund-offset-preview-cash {
+  font-weight: 700;
+}
+
+.refund-offset-preview p.refund-offset-preview-warn {
+  margin-top: 6px;
+  color: var(--crimson);
+  font-weight: 700;
+}
+
+#reg-refund-offset-amount[readonly] {
+  background: var(--bg-paper-deep);
+  color: var(--ink-soft);
+}
+
 .tx-event-actions {
   margin-top: 8px;
   display: flex;

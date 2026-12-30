@@ -21,6 +21,11 @@ const {
   serializeScreenshotUrls,
   parseScreenshotUrls,
   normalizeTransactionScreenshots,
+  parseRefundOffset,
+  validateRefundOffset,
+  resolveInitialCompanyAmount,
+  buildOffsetInitialNotes,
+  buildOffsetRefundTransaction,
 } = require('./lib/transactions');
 
 loadEnv();
@@ -143,14 +148,119 @@ function createApp(options = {}) {
     return typeof store.listTransactions === 'function' && typeof store.addTransaction === 'function';
   }
 
-  async function maybeLogInitialTransaction(record, actor, companyReceivedAmount) {
+  async function maybeLogInitialTransaction(record, actor, companyReceivedAmount, refundOffset) {
     if (usesAppsScriptUploads || !storeSupportsTransactions()) return null;
     if (!record || record.paid !== '是') return null;
     const existing = await store.listTransactions({ orderId: record.id });
     if (hasInitialTransaction(existing, record.id)) return null;
-    const initial = buildInitialTransactionFromRecord(record, { actor, companyReceivedAmount });
+
+    if (!refundOffset) {
+      const initial = buildInitialTransactionFromRecord(record, { actor, companyReceivedAmount });
+      if (!initial) return null;
+      return store.addTransaction(initial);
+    }
+
+    const records = await store.list();
+    const sourceRecord = records.find((item) => item.id === refundOffset.sourceOrderId) || null;
+    const sourceTx = sourceRecord
+      ? await store.listTransactions({ orderId: sourceRecord.id })
+      : [];
+    const checked = validateRefundOffset({
+      refundOffset,
+      paid: record.paid,
+      newInitialAmount: resolveInitialCompanyAmount(record, companyReceivedAmount),
+      sourceRecord,
+      sourceTransactions: sourceTx,
+    });
+    if (!checked.ok) {
+      try {
+        if (record.id && typeof store.remove === 'function') {
+          await store.remove(record.id);
+        }
+      } catch (rollbackErr) {
+        console.error('[GoodSir] 回滚新订单失败:', rollbackErr.message);
+      }
+      const err = new Error(checked.message);
+      err.statusCode = 400;
+      err.errors = checked.errors;
+      throw err;
+    }
+
+    const initial = buildInitialTransactionFromRecord(record, {
+      actor,
+      companyReceivedAmount,
+      notes: buildOffsetInitialNotes({
+        sourceRecord,
+        offsetAmount: checked.data.offsetAmount,
+        cashPaidAmount: checked.data.cashPaidAmount,
+      }),
+    });
     if (!initial) return null;
-    return store.addTransaction(initial);
+    const createdInitial = await store.addTransaction(initial);
+    try {
+      const refundTx = buildOffsetRefundTransaction({
+        sourceRecord,
+        newRecord: record,
+        offsetAmount: checked.data.offsetAmount,
+        actor,
+        screenshotUrl: record.paymentScreenshot || '',
+      });
+      await store.addTransaction(refundTx);
+    } catch (writeErr) {
+      try {
+        if (createdInitial && createdInitial.id && typeof store.deleteTransaction === 'function') {
+          await store.deleteTransaction(createdInitial.id);
+        }
+      } catch (rollbackErr) {
+        console.error('[GoodSir] 回滚首付流水失败:', rollbackErr.message);
+      }
+      try {
+        if (record.id && typeof store.remove === 'function') {
+          await store.remove(record.id);
+        }
+      } catch (rollbackErr) {
+        console.error('[GoodSir] 回滚新订单失败:', rollbackErr.message);
+      }
+      const err = new Error(writeErr.message || '旧单退款抵扣写入失败，已回滚首付流水');
+      err.statusCode = writeErr.statusCode || 500;
+      throw err;
+    }
+    return createdInitial;
+  }
+
+  async function prepareRefundOffsetOrReject(body, validatedRecord) {
+    const parsed = parseRefundOffset(body);
+    if (!parsed) return { ok: true, refundOffset: null };
+    if (!storeSupportsTransactions() && !usesAppsScriptUploads) {
+      return {
+        ok: false,
+        status: 501,
+        message: '当前存储后端尚未支持 Transactions 流水。',
+        errors: { refundOffset: '当前存储后端尚未支持 Transactions 流水。' },
+      };
+    }
+    const records = await store.list();
+    const sourceRecord = parsed.sourceOrderId
+      ? records.find((item) => item.id === parsed.sourceOrderId) || null
+      : null;
+    const sourceTx =
+      sourceRecord && storeSupportsTransactions()
+        ? await store.listTransactions({ orderId: sourceRecord.id })
+        : [];
+    const checked = validateRefundOffset({
+      refundOffset: parsed,
+      paid: validatedRecord.paid,
+      newInitialAmount: resolveInitialCompanyAmount(
+        validatedRecord,
+        validatedRecord.companyReceivedAmount
+      ),
+      sourceRecord,
+      sourceTransactions: sourceTx,
+    });
+    if (!checked.ok) {
+      return { ok: false, status: 400, message: checked.message, errors: checked.errors };
+    }
+    return { ok: true, refundOffset: checked.data };
   }
 
   function applyLocalTransactionScreenshots(data, record, transactionId, existingUrls = []) {
@@ -374,7 +484,16 @@ function createApp(options = {}) {
               errors: validated.errors,
             });
           }
-          let payload = validated.data;
+          const offsetPrep = await prepareRefundOffsetOrReject(body, validated.data);
+          if (!offsetPrep.ok) {
+            return sendJson(res, offsetPrep.status, {
+              ok: false,
+              message: offsetPrep.message,
+              errors: offsetPrep.errors,
+            });
+          }
+          let payload = { ...validated.data };
+          delete payload.refundOffset;
           if (!usesAppsScriptUploads) {
             const recordId = generateRecordId();
             payload = applyLocalScreenshotUpload(
@@ -382,9 +501,24 @@ function createApp(options = {}) {
               screenshotStore,
               { recordId }
             );
+          } else if (offsetPrep.refundOffset) {
+            payload.refundOffset = offsetPrep.refundOffset;
           }
           const created = await store.create(payload, { actor: session.username });
-          await maybeLogInitialTransaction(created, session.username, payload.companyReceivedAmount);
+          try {
+            await maybeLogInitialTransaction(
+              created,
+              session.username,
+              payload.companyReceivedAmount,
+              offsetPrep.refundOffset
+            );
+          } catch (txErr) {
+            return sendJson(res, txErr.statusCode || 500, {
+              ok: false,
+              message: txErr.message || '流水写入失败',
+              errors: txErr.errors,
+            });
+          }
           return sendJson(res, 201, {
             ok: true,
             record: created,

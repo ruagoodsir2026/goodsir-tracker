@@ -57,6 +57,10 @@
 
 一笔流水（尤其是退款或 reseller 结算）可以附带多张聊天/转账截图。列 `J` 用换行保存多个 Drive 链接；之后若补来转账截图，可在流水时间线里「追加截图」。已写入的真实流水可点「编辑」，改类型、公司实收/实退金额、日期、计划、币种和备注；原截图会保留，新选文件只会追加。
 
+`Refund` 允许金额为 `¥0`，用于留下对账备注或截图；此时必须至少填写备注或附带一张截图。负数金额仍会被拒绝。
+
+新增已支付订单时，可勾选「关联旧单退款抵扣」：选择仍有可退余额的旧单，填写本次客户实际补付，系统自动计算旧单抵扣退款额，并同时写入新单 `Initial` 与旧单 `Refund`。界面和备注一律用 **交付号邮箱 · 购买方案 / 具体计划** 识别订单，内部绑定唯一 `Order ID`，因此同一登录邮箱下的 Claude / ChatGPT / Gemini 账号可以分开抵扣。若第二笔流水写入失败，会回滚第一笔流水，避免账本只写一半。
+
 ## 收款截图文件夹结构
 
 根目录为脚本属性 `SCREENSHOT_FOLDER_ID` 指向的文件夹；未配置时自动创建或复用私人文件夹 `GoodSir Payment Screenshots`。每个 Claude / 交付账号的收款、升级、续费、退款截图都落在以 **交付号邮箱**（`GoodSirRecords` 列 M / `Transactions` 列 D）命名的同一扁平文件夹中：
@@ -81,7 +85,7 @@ GoodSir Payment Screenshots/
 
 ## 组织仓库部署步骤
 
-1. **配置 Google Sheet Apps Script（v15）**
+1. **配置 Google Sheet Apps Script（v17）**
    - 打开你的 Google Sheet → **扩展程序 → Apps Script**，将 [google-apps-script/Code.gs](./google-apps-script/Code.gs) 粘贴覆盖并保存。若项目显示清单文件，同步 [google-apps-script/appsscript.json](./google-apps-script/appsscript.json)，确认 `oauthScopes` 含 Spreadsheets 与 Drive。
    - 点击左侧齿轮 **项目设置（Project Settings）→ 脚本属性（Script Properties）→ 添加脚本属性**：
      - 属性名：`ADMIN_ACCOUNTS`

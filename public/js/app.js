@@ -112,6 +112,7 @@
     isLoadingPricing: false,
     companyReceivedManualOverride: false,
     applyingAutoCompanyReceived: false,
+    refundOffsetCashManual: false,
   };
 
   const DEFAULT_PLAN_COMMISSIONS = { Pro: 30, Max: 100, Ultra: 150 };
@@ -1275,7 +1276,7 @@
       const field = span.getAttribute(errorAttr);
       span.textContent = errors[field] || '';
     });
-    formEl.querySelectorAll('input, textarea').forEach((input) => {
+    formEl.querySelectorAll('input, textarea, select').forEach((input) => {
       if (input.name && errors[input.name]) {
         input.classList.add('input-invalid');
         if (!firstInvalidInput && input.type !== 'radio' && input.type !== 'hidden') {
@@ -1368,6 +1369,7 @@
       comment = '已支付并完成交付，记录清晰完整。';
     }
     $('preview-comment').textContent = comment;
+    syncRefundOffsetUi();
   }
 
   // --- CRUD Operations ---
@@ -1378,6 +1380,7 @@
       const data = await apiRequest('/api/records', { method: 'GET' });
       state.records = Array.isArray(data.records) ? data.records : [];
       await loadTransactions({ silent: true });
+      syncRefundOffsetUi();
       if (data.storage) {
         state.storage = data.storage;
         renderStorageStatus(data.storage);
@@ -1405,10 +1408,16 @@
     syncDeliveryExtraVisibility('reg', '否');
     syncPaymentScreenshotRequirement('reg', '否');
     state.companyReceivedManualOverride = false;
+    state.refundOffsetCashManual = false;
     syncCompanyReceivedField();
+    if ($('reg-refund-offset-enabled')) $('reg-refund-offset-enabled').checked = false;
+    if ($('reg-refund-offset-cash')) $('reg-refund-offset-cash').value = '0';
+    if ($('reg-refund-offset-source')) $('reg-refund-offset-source').value = '';
+    if ($('reg-refund-offset-amount')) $('reg-refund-offset-amount').value = '';
     clearPendingScreenshot('reg');
     renderFormErrors(form, 'data-error-for', {});
     updatePreviewSlip();
+    syncRefundOffsetUi();
   }
 
   async function handleRegisterSubmit(e) {
@@ -1420,6 +1429,8 @@
       existingUrl: '',
       requireCompanyReceivedAmount: true,
     });
+    const offsetCheck = validateRefundOffsetDraft(values);
+    Object.assign(clientErrors, offsetCheck.errors);
     renderFormErrors(form, 'data-error-for', clientErrors);
     if (Object.keys(clientErrors).length > 0) {
       showToast(Object.values(clientErrors)[0], 'error');
@@ -1437,6 +1448,7 @@
           ...(values.paid === '是'
             ? { companyReceivedAmount: Number(values.companyReceivedAmount) }
             : {}),
+          ...(offsetCheck.payload ? { refundOffset: offsetCheck.payload } : {}),
         }),
       });
       state.records.push(data.record);
@@ -1812,6 +1824,209 @@
     return `${currency || 'CNY'} ${formatPrice(amount)}`;
   }
 
+  function orderSignInEmail(record) {
+    if (!record) return '';
+    return String(record.deliveryEmail || '').trim() || String(record.email || '').trim();
+  }
+
+  function orderPlanLabel(record) {
+    if (!record) return '';
+    const plan = String(record.plan || '').trim();
+    const detail = String(record.planDetail || '').trim();
+    if (plan && detail) {
+      if (plan === 'TBD') return detail;
+      return `${plan} ${detail}`;
+    }
+    return detail || plan;
+  }
+
+  function remainingRefundableNet(record) {
+    if (!record || !record.id) return 0;
+    const summary = txSummaryFor(record.id);
+    if (summary && Number.isFinite(Number(summary.netReceived))) {
+      return Math.round(Number(summary.netReceived) * 100) / 100;
+    }
+    if (record.paid !== '是') return 0;
+    return Math.round((Number(record.price) || 0) * 100) / 100;
+  }
+
+  function refundOffsetEnabled() {
+    const box = $('reg-refund-offset-enabled');
+    return Boolean(box && box.checked);
+  }
+
+  function currentRegisterPlanLabel(values) {
+    return orderPlanLabel({
+      plan: values.plan,
+      planDetail: values.planDetail,
+    });
+  }
+
+  function currentRegisterSignInEmail(values) {
+    return String(values.deliveryEmail || '').trim() || String(values.email || '').trim();
+  }
+
+  function listRefundableSourceOrders() {
+    return (state.records || [])
+      .map((record) => ({
+        record,
+        remainingNet: remainingRefundableNet(record),
+      }))
+      .filter((item) => item.remainingNet > 0)
+      .sort((a, b) => {
+        const emailCmp = orderSignInEmail(a.record).localeCompare(orderSignInEmail(b.record));
+        if (emailCmp !== 0) return emailCmp;
+        return orderPlanLabel(a.record).localeCompare(orderPlanLabel(b.record));
+      });
+  }
+
+  function populateRefundOffsetSourceOptions() {
+    const select = $('reg-refund-offset-source');
+    if (!select) return;
+    const previous = select.value;
+    const options = listRefundableSourceOrders();
+    select.innerHTML = '<option value="">请选择仍有可退余额的旧单</option>';
+    options.forEach(({ record, remainingNet }) => {
+      const option = document.createElement('option');
+      option.value = record.id;
+      const email = orderSignInEmail(record) || '未填交付号邮箱';
+      const plan = orderPlanLabel(record) || '未填方案';
+      const name = record.name || '未填客户';
+      option.textContent = `${email} · ${plan} · ${name} (可退 ¥${formatPrice(remainingNet)})`;
+      select.appendChild(option);
+    });
+    if (previous && options.some((item) => item.record.id === previous)) {
+      select.value = previous;
+    }
+  }
+
+  function readRefundOffsetDraft(values) {
+    const companyReceived = Number(values.companyReceivedAmount);
+    const cashRaw = String(($('reg-refund-offset-cash') || {}).value ?? '').trim();
+    const cashPaidAmount = cashRaw === '' ? 0 : Number(cashRaw);
+    const offsetAmount =
+      Number.isFinite(companyReceived) && Number.isFinite(cashPaidAmount)
+        ? Math.round((companyReceived - cashPaidAmount) * 100) / 100
+        : NaN;
+    const sourceOrderId = String(($('reg-refund-offset-source') || {}).value || '').trim();
+    const source = (state.records || []).find((record) => record.id === sourceOrderId) || null;
+    return {
+      enabled: refundOffsetEnabled() && values.paid === '是',
+      sourceOrderId,
+      source,
+      cashPaidAmount,
+      offsetAmount,
+      companyReceived,
+      remainingNet: source ? remainingRefundableNet(source) : 0,
+    };
+  }
+
+  function validateRefundOffsetDraft(values) {
+    const errors = {};
+    const draft = readRefundOffsetDraft(values);
+    if (!draft.enabled) return { errors, draft, payload: null };
+    if (!draft.sourceOrderId || !draft.source) {
+      errors.sourceOrderId = '请选择要抵扣的旧订单';
+    }
+    if (!Number.isFinite(draft.cashPaidAmount) || draft.cashPaidAmount < 0) {
+      errors.cashPaidAmount = '本次客户实际补付需为大于或等于 0 的数字';
+    } else if (
+      Number.isFinite(draft.companyReceived) &&
+      draft.cashPaidAmount >= draft.companyReceived
+    ) {
+      errors.cashPaidAmount = '本次客户实际补付须小于公司实收首付';
+    }
+    if (!Number.isFinite(draft.offsetAmount) || draft.offsetAmount <= 0) {
+      errors.offsetAmount = '旧单抵扣退款额需大于 0';
+    } else if (draft.source && draft.offsetAmount > draft.remainingNet) {
+      errors.offsetAmount = `旧单可退余额不足（当前可退 ¥${formatPrice(draft.remainingNet)}）`;
+    }
+    if (
+      Number.isFinite(draft.companyReceived) &&
+      Number.isFinite(draft.offsetAmount) &&
+      Number.isFinite(draft.cashPaidAmount) &&
+      Math.abs(draft.companyReceived - draft.offsetAmount - draft.cashPaidAmount) >= 0.01
+    ) {
+      errors.cashPaidAmount = '公司实收首付必须等于旧单抵扣退款额加本次客户实际补付';
+    }
+    return {
+      errors,
+      draft,
+      payload:
+        Object.keys(errors).length === 0
+          ? {
+              sourceOrderId: draft.sourceOrderId,
+              offsetAmount: draft.offsetAmount,
+              cashPaidAmount: draft.cashPaidAmount,
+            }
+          : null,
+    };
+  }
+
+  function syncRefundOffsetUi() {
+    const form = $('register-form');
+    if (!form) return;
+    const values = readFormValues(form);
+    const paid = values.paid === '是';
+    const toggleGroup = $('reg-refund-offset-toggle-group');
+    const box = $('reg-refund-offset-box');
+    const preview = $('reg-refund-offset-preview');
+    const enabled = paid && refundOffsetEnabled();
+    if (toggleGroup) toggleGroup.classList.toggle('hidden', !paid);
+    if (!paid && $('reg-refund-offset-enabled')) {
+      $('reg-refund-offset-enabled').checked = false;
+    }
+    if (box) box.classList.toggle('hidden', !enabled);
+    if (!enabled) {
+      if (preview) preview.classList.add('hidden');
+      return;
+    }
+
+    populateRefundOffsetSourceOptions();
+    const cashInput = $('reg-refund-offset-cash');
+    if (cashInput && String(cashInput.value ?? '').trim() === '') {
+      cashInput.value = '0';
+    }
+    const draft = readRefundOffsetDraft(values);
+    if ($('reg-refund-offset-amount')) {
+      $('reg-refund-offset-amount').value = Number.isFinite(draft.offsetAmount)
+        ? String(draft.offsetAmount)
+        : '';
+    }
+
+    const sourceEmail = draft.source ? orderSignInEmail(draft.source) || '未填交付号邮箱' : '';
+    const sourcePlan = draft.source ? orderPlanLabel(draft.source) || '未填方案' : '';
+    const newEmail = currentRegisterSignInEmail(values) || '待填交付号邮箱';
+    const newPlan = currentRegisterPlanLabel(values) || '待填方案';
+    const offsetText = Number.isFinite(draft.offsetAmount) ? formatPrice(draft.offsetAmount) : '—';
+    const initialText = Number.isFinite(draft.companyReceived) ? formatPrice(draft.companyReceived) : '—';
+    const cashText = Number.isFinite(draft.cashPaidAmount) ? formatPrice(draft.cashPaidAmount) : '—';
+    if ($('reg-refund-offset-preview-old')) {
+      $('reg-refund-offset-preview-old').textContent = draft.source
+        ? `旧单 ${sourceEmail} (${sourcePlan})：Refund -¥${offsetText}`
+        : '旧单：请先选择要抵扣的旧订单';
+    }
+    if ($('reg-refund-offset-preview-new')) {
+      $('reg-refund-offset-preview-new').textContent = `新单 ${newEmail} (${newPlan})：Initial +¥${initialText}（含抵扣 ¥${offsetText} + 实付 ¥${cashText}）`;
+    }
+    if ($('reg-refund-offset-preview-cash')) {
+      $('reg-refund-offset-preview-cash').textContent = `本次净增现金：+¥${cashText}`;
+    }
+    if (preview) preview.classList.remove('hidden');
+
+    const liveErrors = validateRefundOffsetDraft(values).errors;
+    form.querySelectorAll('[data-error-for="sourceOrderId"], [data-error-for="cashPaidAmount"], [data-error-for="offsetAmount"], [data-error-for="refundOffset"]').forEach((span) => {
+      const field = span.getAttribute('data-error-for');
+      span.textContent = liveErrors[field] || '';
+    });
+    const warn = $('reg-refund-offset-preview-warn');
+    if (warn) {
+      const warnText = Object.values(liveErrors)[0] || '';
+      warn.textContent = warnText;
+      warn.classList.toggle('hidden', !warnText);
+    }
+  }
+
   function renderTxBadgeHtml(record) {
     const summary = txSummaryFor(record.id);
     if (!summary) return '';
@@ -1868,7 +2083,16 @@
     if ($('tx-sync-plan-group')) $('tx-sync-plan-group').classList.toggle('hidden', type !== 'Upgrade');
     if ($('tx-notes')) {
       $('tx-notes').placeholder =
-        type === 'Initial' ? '例如 旧订单补录公司实收首付' : '例如 Mid-cycle upgrade Max -> Ultra';
+        type === 'Initial'
+          ? '例如 旧订单补录公司实收首付'
+          : type === 'Refund'
+            ? '¥0 退款请填写对账说明，或上传截图'
+            : '例如 Mid-cycle upgrade Max -> Ultra';
+    }
+    if ($('tx-notes-badge')) {
+      const zeroRefund = type === 'Refund' && Number(($('tx-amount') || {}).value) === 0;
+      $('tx-notes-badge').textContent = zeroRefund ? '备注或截图至少一项' : '选填';
+      $('tx-notes-badge').className = zeroRefund ? 'req-badge' : 'opt-badge';
     }
   }
 
@@ -2112,6 +2336,18 @@
       errors.amount = '请填写大于或等于 0 的金额';
     }
     if (!transactionDate) errors.transactionDate = '请选择交易日期';
+    const pendingForProof = Array.isArray(state.pendingScreenshots.tx) ? state.pendingScreenshots.tx : [];
+    const editingForProof = editingTransaction();
+    const existingProofUrls = editingForProof ? txScreenshotUrls(editingForProof) : [];
+    if (
+      type === 'Refund' &&
+      Number(amount) === 0 &&
+      !$('tx-notes').value.trim() &&
+      !pendingForProof.length &&
+      !existingProofUrls.length
+    ) {
+      errors.notes = '¥0 退款需填写备注或上传截图，以免误记空白流水';
+    }
     document.querySelectorAll('[data-tx-error-for]').forEach((el) => {
       el.textContent = errors[el.dataset.txErrorFor] || '';
     });
@@ -2793,6 +3029,7 @@
         syncCompanyReceivedField();
       }
       updatePreviewSlip();
+      syncRefundOffsetUi();
     });
     regForm.addEventListener('change', (e) => {
       if (e.target && e.target.name === 'plan') {
@@ -2816,7 +3053,28 @@
         syncCompanyReceivedField();
       }
       updatePreviewSlip();
+      syncRefundOffsetUi();
     });
+    const refundOffsetToggle = $('reg-refund-offset-enabled');
+    if (refundOffsetToggle) {
+      refundOffsetToggle.addEventListener('change', () => {
+        if (refundOffsetToggle.checked && $('reg-refund-offset-cash') && !$('reg-refund-offset-cash').value) {
+          $('reg-refund-offset-cash').value = '0';
+        }
+        syncRefundOffsetUi();
+      });
+    }
+    const refundOffsetSource = $('reg-refund-offset-source');
+    if (refundOffsetSource) {
+      refundOffsetSource.addEventListener('change', () => syncRefundOffsetUi());
+    }
+    const refundOffsetCash = $('reg-refund-offset-cash');
+    if (refundOffsetCash) {
+      refundOffsetCash.addEventListener('input', () => {
+        state.refundOffsetCashManual = true;
+        syncRefundOffsetUi();
+      });
+    }
     const recalcCompanyReceivedBtn = $('reg-recalc-company-received');
     if (recalcCompanyReceivedBtn) {
       recalcCompanyReceivedBtn.addEventListener('click', () => {
@@ -3101,6 +3359,11 @@
             const record = state.records.find((r) => r.id === state.txOrderId);
             if (record && !$('tx-plan').value) $('tx-plan').value = record.planDetail || '';
           }
+          syncTxFormForType();
+        }
+      });
+      txForm.addEventListener('input', (e) => {
+        if (e.target && (e.target.id === 'tx-amount' || e.target.id === 'tx-notes')) {
           syncTxFormForType();
         }
       });

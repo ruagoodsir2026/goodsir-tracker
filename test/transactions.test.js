@@ -315,6 +315,11 @@ test('Apps Script source creates Transactions sheet and never writes GoodSirReco
   assert.match(src, /maybeLogInitialTransaction/);
   assert.match(src, /companyReceivedAmount/);
   assert.match(src, /resolveInitialCompanyAmount/);
+  assert.match(src, /refundOffset/);
+  assert.match(src, /¥0 退款需填写备注或上传截图/);
+  assert.match(src, /退款抵扣转入新单/);
+  assert.match(src, /旧单退款抵扣写入失败，已回滚首付流水/);
+  assert.match(src, /v17 · Zero-amount refunds and linked old-order refund offsets/);
   assert.match(src, /ACCOUNT_ID_COLUMN = 20/);
   assert.match(src, /getRange\(2, ACCOUNT_ID_COLUMN, lastRow - 1, 1\)\.getValues\(\)/);
   assert.doesNotMatch(src, /getRange\(2, ACCOUNT_ID_COLUMN[\s\S]{0,40}setValues/);
@@ -351,6 +356,11 @@ test('Apps Script source creates Transactions sheet and never writes GoodSirReco
   assert.match(htmlSrc, /按定价重算/);
   assert.match(htmlSrc, /id="tx-form-title">\+ 记一笔/);
   assert.match(htmlSrc, /id="tx-cancel-edit-btn">取消编辑/);
+  assert.match(htmlSrc, /关联旧单退款抵扣/);
+  assert.match(htmlSrc, /本次客户实际补付 \(¥\)/);
+  assert.match(htmlSrc, /id="reg-refund-offset-preview"/);
+  assert.match(appSrc, /validateRefundOffsetDraft/);
+  assert.match(appSrc, /关联旧单退款抵扣|refundOffset/);
   assert.match(htmlSrc, /已有截图会自动保留/);
   assert.doesNotMatch(htmlSrc, /id="edit-screenshot"/);
   assert.doesNotMatch(htmlSrc, /收款截图上传 <span class="opt-badge" id="edit-screenshot-badge"/);

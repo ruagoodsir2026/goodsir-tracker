@@ -96,7 +96,11 @@
     pendingScreenshots: {
       reg: null,
       tx: [],
+      shutdown: [],
+      shutdownNorefund: [],
     },
+    originalAccountStatus: '',
+    originalPaid: '',
     appendTxId: null,
     transactions: [],
     txSummaries: {},
@@ -1468,6 +1472,290 @@
     }
   }
 
+  const SHUTDOWN_NO_REFUND_REASONS = ['到期未续费', '无质保', '超 10 天质保期', '已抵扣至新单', '其他'];
+
+  function todayIsoDateClient() {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Hong_Kong',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(new Date());
+    const year = parts.find((part) => part.type === 'year')?.value;
+    const month = parts.find((part) => part.type === 'month')?.value;
+    const day = parts.find((part) => part.type === 'day')?.value;
+    return `${year}-${month}-${day}`;
+  }
+
+  function orderHasRefundTransaction(orderId) {
+    const summary = txSummaryFor(orderId);
+    if (summary && (summary.hasRefundTransaction || summary.hasRefund)) return true;
+    return (state.transactions || []).some(
+      (tx) => tx && String(tx.orderId || '') === String(orderId || '') && tx.type === 'Refund'
+    );
+  }
+
+  function currentEditAccountStatus() {
+    const checked = document.querySelector('#edit-form input[name="accountStatus"]:checked');
+    return checked ? String(checked.value || '').trim().toUpperCase() : '';
+  }
+
+  function currentShutdownMode() {
+    const checked = document.querySelector('#edit-form input[name="shutdownRefundMode"]:checked');
+    return checked ? String(checked.value || '').trim() : '';
+  }
+
+  function currentShutdownReason() {
+    const checked = document.querySelector('#edit-form input[name="shutdownRefundReason"]:checked');
+    return checked ? String(checked.value || '').trim() : '';
+  }
+
+  function shutdownTriggerActive() {
+    const delivered = document.querySelector('#edit-form input[name="delivered"]:checked');
+    return (
+      state.originalAccountStatus === 'ON' &&
+      state.originalPaid === '是' &&
+      delivered &&
+      delivered.value === '是' &&
+      currentEditAccountStatus() === 'OFF'
+    );
+  }
+
+  function pendingShutdownScreenshots(kind) {
+    const key = kind === 'no_refund' ? 'shutdownNorefund' : 'shutdown';
+    return Array.isArray(state.pendingScreenshots[key]) ? state.pendingScreenshots[key] : [];
+  }
+
+  function renderShutdownPendingPreviews(kind) {
+    const isNoRefund = kind === 'no_refund';
+    const box = $(isNoRefund ? 'edit-shutdown-norefund-screenshot-preview-box' : 'edit-shutdown-screenshot-preview-box');
+    const clearBtn = $(isNoRefund ? 'edit-shutdown-norefund-clear-screenshots' : 'edit-shutdown-clear-screenshots');
+    const pending = pendingShutdownScreenshots(kind);
+    if (!box) return;
+    if (!pending.length) {
+      box.classList.add('hidden');
+      box.innerHTML = '';
+      if (clearBtn) clearBtn.classList.add('hidden');
+      return;
+    }
+    box.classList.remove('hidden');
+    if (clearBtn) clearBtn.classList.remove('hidden');
+    const attr = isNoRefund ? 'data-remove-shutdown-norefund-shot' : 'data-remove-shutdown-shot';
+    box.innerHTML = pending
+      .map(
+        (shot, idx) => `
+          <div class="tx-shot-preview">
+            <img src="${escapeHtml(shot.previewUrl)}" alt="截图 ${idx + 1} 预览" />
+            <button type="button" ${attr}="${idx}">移除</button>
+          </div>`
+      )
+      .join('');
+  }
+
+  function clearPendingShutdownScreenshots(kind) {
+    const key = kind === 'no_refund' ? 'shutdownNorefund' : 'shutdown';
+    pendingShutdownScreenshots(kind).forEach((shot) => {
+      if (shot && shot.previewUrl) URL.revokeObjectURL(shot.previewUrl);
+    });
+    state.pendingScreenshots[key] = [];
+    const input = $(kind === 'no_refund' ? 'edit-shutdown-norefund-screenshot' : 'edit-shutdown-screenshot');
+    if (input) input.value = '';
+    renderShutdownPendingPreviews(kind);
+  }
+
+  async function addPendingShutdownScreenshots(kind, fileList) {
+    const files = Array.from(fileList || []).filter(Boolean);
+    if (!files.length) return;
+    const key = kind === 'no_refund' ? 'shutdownNorefund' : 'shutdown';
+    const pending = pendingShutdownScreenshots(kind);
+    if (pending.length + files.length > 8) {
+      showToast('每笔流水最多 8 张截图', 'error');
+      return;
+    }
+    try {
+      for (const file of files) {
+        pending.push(await compressScreenshotFile(file));
+      }
+      state.pendingScreenshots[key] = pending;
+      renderShutdownPendingPreviews(kind);
+    } catch (err) {
+      showToast(err.message || '截图处理失败', 'error');
+    }
+  }
+
+  function clearShutdownRefundErrors() {
+    const form = $('edit-form');
+    if (!form) return;
+    [
+      'shutdownRefund',
+      'amount',
+      'transactionDate',
+      'notes',
+      'reason',
+      'noRefundNotes',
+      'screenshotUrl',
+    ].forEach((field) => {
+      const span = form.querySelector(`[data-edit-error-for="${field}"]`);
+      if (span) span.textContent = '';
+    });
+    [
+      'edit-shutdown-amount',
+      'edit-shutdown-date',
+      'edit-shutdown-notes',
+      'edit-shutdown-norefund-notes',
+    ].forEach((id) => {
+      const input = $(id);
+      if (input) input.classList.remove('input-invalid');
+    });
+  }
+
+  function resetShutdownRefundUi() {
+    document.querySelectorAll('#edit-form input[name="shutdownRefundMode"]').forEach((input) => {
+      input.checked = false;
+    });
+    document.querySelectorAll('#edit-form input[name="shutdownRefundReason"]').forEach((input) => {
+      input.checked = false;
+    });
+    if ($('edit-shutdown-amount')) $('edit-shutdown-amount').value = '';
+    if ($('edit-shutdown-date')) $('edit-shutdown-date').value = todayIsoDateClient();
+    if ($('edit-shutdown-notes')) $('edit-shutdown-notes').value = '';
+    if ($('edit-shutdown-norefund-notes')) $('edit-shutdown-norefund-notes').value = '';
+    clearPendingShutdownScreenshots('refund');
+    clearPendingShutdownScreenshots('no_refund');
+    const info = $('edit-shutdown-refund-info');
+    const box = $('edit-shutdown-refund-box');
+    if (info) info.classList.add('hidden');
+    if (box) box.classList.add('hidden');
+    if ($('edit-shutdown-refund-fields')) $('edit-shutdown-refund-fields').classList.add('hidden');
+    if ($('edit-shutdown-norefund-fields')) $('edit-shutdown-norefund-fields').classList.add('hidden');
+    clearShutdownRefundErrors();
+  }
+
+  function syncShutdownRefundUi() {
+    const info = $('edit-shutdown-refund-info');
+    const box = $('edit-shutdown-refund-box');
+    const refundFields = $('edit-shutdown-refund-fields');
+    const noRefundFields = $('edit-shutdown-norefund-fields');
+    const orderId = $('edit-id') ? $('edit-id').value : '';
+    const record = state.records.find((r) => r.id === orderId);
+    const trigger = shutdownTriggerActive();
+    const hasRefund = orderId ? orderHasRefundTransaction(orderId) : false;
+
+    if (!trigger) {
+      if (info) info.classList.add('hidden');
+      if (box) box.classList.add('hidden');
+      if (refundFields) refundFields.classList.add('hidden');
+      if (noRefundFields) noRefundFields.classList.add('hidden');
+      clearShutdownRefundErrors();
+      return;
+    }
+
+    if (hasRefund) {
+      if (info) info.classList.remove('hidden');
+      if (box) box.classList.add('hidden');
+      return;
+    }
+
+    if (info) info.classList.add('hidden');
+    if (box) box.classList.remove('hidden');
+    const mode = currentShutdownMode();
+    if (refundFields) refundFields.classList.toggle('hidden', mode !== 'refund');
+    if (noRefundFields) noRefundFields.classList.toggle('hidden', mode !== 'no_refund');
+    if ($('edit-shutdown-date') && !$('edit-shutdown-date').value) {
+      $('edit-shutdown-date').value = todayIsoDateClient();
+    }
+    if ($('edit-shutdown-net-hint') && record) {
+      $('edit-shutdown-net-hint').textContent = `当前可退余额：¥${formatPrice(remainingRefundableNet(record))}`;
+    }
+    const reason = currentShutdownReason();
+    if ($('edit-shutdown-norefund-notes-badge')) {
+      $('edit-shutdown-norefund-notes-badge').textContent = reason === '其他' ? '必填' : '选填';
+      $('edit-shutdown-norefund-notes-badge').className = reason === '其他' ? 'req-badge' : 'opt-badge';
+    }
+  }
+
+  function validateShutdownRefundDraft(values) {
+    const errors = {};
+    if (!shutdownTriggerActive()) {
+      return { errors, payload: null };
+    }
+    const orderId = $('edit-id') ? $('edit-id').value : '';
+    if (orderHasRefundTransaction(orderId)) {
+      return { errors, payload: null };
+    }
+    const mode = currentShutdownMode();
+    if (mode !== 'refund' && mode !== 'no_refund') {
+      errors.shutdownRefund = '请选择「有退款」或「无需退款（¥0）」';
+      return { errors, payload: null };
+    }
+
+    const record = state.records.find((r) => r.id === orderId);
+    if (mode === 'refund') {
+      const amountRaw = String(($('edit-shutdown-amount') || {}).value ?? '').trim();
+      const amount = Number(amountRaw);
+      const date = String(($('edit-shutdown-date') || {}).value ?? '').trim();
+      const notes = String(($('edit-shutdown-notes') || {}).value ?? '').trim();
+      const shots = pendingShutdownScreenshots('refund');
+      if (!amountRaw || !Number.isFinite(amount) || amount <= 0) {
+        errors.amount = '退款金额需大于 0';
+      } else if (record) {
+        const remaining = remainingRefundableNet(record);
+        if (amount > remaining) {
+          errors.amount = `退款金额不能超过当前可退余额（¥${remaining}）`;
+        }
+      }
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+        errors.transactionDate = '退款日期需为 YYYY-MM-DD';
+      }
+      if (!notes && !shots.length) {
+        errors.notes = '有退款时请填写备注或上传退款截图';
+      }
+      if (Object.keys(errors).length) return { errors, payload: null };
+      return {
+        errors,
+        payload: {
+          mode: 'refund',
+          amount,
+          transactionDate: date,
+          notes,
+          screenshots: shots.map((shot) => ({
+            data: shot.dataBase64,
+            mime: shot.mimeType,
+            fileName: shot.fileName,
+            screenshotData: shot.dataBase64,
+            screenshotMime: shot.mimeType,
+          })),
+        },
+      };
+    }
+
+    const reason = currentShutdownReason();
+    const notes = String(($('edit-shutdown-norefund-notes') || {}).value ?? '').trim();
+    const shots = pendingShutdownScreenshots('no_refund');
+    if (!SHUTDOWN_NO_REFUND_REASONS.includes(reason)) {
+      errors.reason = '请选择无需退款原因';
+    } else if (reason === '其他' && !notes) {
+      errors.noRefundNotes = '选择「其他」时请填写补充说明';
+    }
+    if (Object.keys(errors).length) return { errors, payload: null };
+    return {
+      errors,
+      payload: {
+        mode: 'no_refund',
+        reason,
+        notes,
+        transactionDate: todayIsoDateClient(),
+        screenshots: shots.map((shot) => ({
+          data: shot.dataBase64,
+          mime: shot.mimeType,
+          fileName: shot.fileName,
+          screenshotData: shot.dataBase64,
+          screenshotMime: shot.mimeType,
+        })),
+      },
+    };
+  }
+
   function populateEditForm(record) {
     const form = $('edit-form');
     renderFormErrors(form, 'data-edit-error-for', {});
@@ -1520,6 +1808,12 @@
     renderEditPaymentShot(record);
     syncDeliveryExtraVisibility('edit', record.delivered);
     renderEditTransactionSummary(record.id);
+    state.originalAccountStatus = ALLOWED_ACCOUNT_STATUS.includes(record.accountStatus)
+      ? record.accountStatus
+      : '';
+    state.originalPaid = record.paid || '';
+    resetShutdownRefundUi();
+    syncShutdownRefundUi();
   }
 
   function renderEditPaymentShot(record) {
@@ -1554,9 +1848,11 @@
     const clientErrors = validateClientPayload(values, {
       requireScreenshot: false,
     });
-    renderFormErrors(form, 'data-edit-error-for', clientErrors);
-    if (Object.keys(clientErrors).length > 0) {
-      showToast(Object.values(clientErrors)[0], 'error');
+    const shutdownCheck = validateShutdownRefundDraft(values);
+    const mergedErrors = { ...clientErrors, ...shutdownCheck.errors };
+    renderFormErrors(form, 'data-edit-error-for', mergedErrors);
+    if (Object.keys(mergedErrors).length > 0) {
+      showToast(Object.values(mergedErrors)[0], 'error');
       return;
     }
 
@@ -1569,6 +1865,7 @@
           ...values,
           price: Number(values.price),
           expectedUpdatedAt: state.editingUpdatedAt,
+          ...(shutdownCheck.payload ? { shutdownRefund: shutdownCheck.payload } : {}),
         }),
       });
       const idx = state.records.findIndex((r) => r.id === id);
@@ -3319,6 +3616,26 @@
         renderTxPendingPreviews();
         return;
       }
+      const removeShutdownShot = e.target.closest('[data-remove-shutdown-shot]');
+      if (removeShutdownShot) {
+        const idx = Number(removeShutdownShot.dataset.removeShutdownShot);
+        const pending = pendingShutdownScreenshots('refund');
+        const removed = pending.splice(idx, 1)[0];
+        if (removed && removed.previewUrl) URL.revokeObjectURL(removed.previewUrl);
+        state.pendingScreenshots.shutdown = pending;
+        renderShutdownPendingPreviews('refund');
+        return;
+      }
+      const removeShutdownNoRefundShot = e.target.closest('[data-remove-shutdown-norefund-shot]');
+      if (removeShutdownNoRefundShot) {
+        const idx = Number(removeShutdownNoRefundShot.dataset.removeShutdownNorefundShot);
+        const pending = pendingShutdownScreenshots('no_refund');
+        const removed = pending.splice(idx, 1)[0];
+        if (removed && removed.previewUrl) URL.revokeObjectURL(removed.previewUrl);
+        state.pendingScreenshots.shutdownNorefund = pending;
+        renderShutdownPendingPreviews('no_refund');
+        return;
+      }
       const clearBtn = e.target.closest('[data-clear-screenshot]');
       if (!clearBtn) return;
       clearPendingScreenshot(clearBtn.dataset.clearScreenshot);
@@ -3331,6 +3648,74 @@
       if (e.target && e.target.name === 'delivered') {
         syncDeliveryExtraVisibility('edit', e.target.value);
       }
+      if (
+        e.target &&
+        (e.target.name === 'accountStatus' ||
+          e.target.name === 'paid' ||
+          e.target.name === 'delivered' ||
+          e.target.name === 'shutdownRefundMode' ||
+          e.target.name === 'shutdownRefundReason')
+      ) {
+        if (e.target.name === 'accountStatus' && e.target.value === 'ON') {
+          resetShutdownRefundUi();
+        }
+        if (e.target.name === 'shutdownRefundMode' || e.target.name === 'shutdownRefundReason') {
+          clearShutdownRefundErrors();
+        }
+        syncShutdownRefundUi();
+      }
+    });
+    const shutdownDateToday = $('edit-shutdown-date-today');
+    if (shutdownDateToday) {
+      shutdownDateToday.addEventListener('click', () => {
+        if ($('edit-shutdown-date')) $('edit-shutdown-date').value = todayIsoDateClient();
+      });
+    }
+    const shutdownShotInput = $('edit-shutdown-screenshot');
+    if (shutdownShotInput) {
+      shutdownShotInput.addEventListener('change', () => {
+        const files = Array.from(shutdownShotInput.files || []);
+        shutdownShotInput.value = '';
+        addPendingShutdownScreenshots('refund', files);
+      });
+    }
+    const shutdownNoRefundShotInput = $('edit-shutdown-norefund-screenshot');
+    if (shutdownNoRefundShotInput) {
+      shutdownNoRefundShotInput.addEventListener('change', () => {
+        const files = Array.from(shutdownNoRefundShotInput.files || []);
+        shutdownNoRefundShotInput.value = '';
+        addPendingShutdownScreenshots('no_refund', files);
+      });
+    }
+    const shutdownClearBtn = $('edit-shutdown-clear-screenshots');
+    if (shutdownClearBtn) {
+      shutdownClearBtn.addEventListener('click', () => clearPendingShutdownScreenshots('refund'));
+    }
+    const shutdownNoRefundClearBtn = $('edit-shutdown-norefund-clear-screenshots');
+    if (shutdownNoRefundClearBtn) {
+      shutdownNoRefundClearBtn.addEventListener('click', () => clearPendingShutdownScreenshots('no_refund'));
+    }
+    [
+      ['edit-shutdown-screenshot-drop', 'refund'],
+      ['edit-shutdown-norefund-screenshot-drop', 'no_refund'],
+    ].forEach(([id, kind]) => {
+      const drop = $(id);
+      if (!drop) return;
+      ['dragenter', 'dragover'].forEach((evt) => {
+        drop.addEventListener(evt, (e) => {
+          e.preventDefault();
+          drop.classList.add('is-drop');
+        });
+      });
+      ['dragleave', 'drop'].forEach((evt) => {
+        drop.addEventListener(evt, (e) => {
+          e.preventDefault();
+          drop.classList.remove('is-drop');
+        });
+      });
+      drop.addEventListener('drop', (e) => {
+        if (e.dataTransfer && e.dataTransfer.files) addPendingShutdownScreenshots(kind, e.dataTransfer.files);
+      });
     });
     $('edit-form').addEventListener('submit', handleEditSubmit);
     $('confirm-delete-btn').addEventListener('click', confirmDelete);

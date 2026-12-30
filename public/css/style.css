@@ -3064,6 +3064,84 @@ code {
   color: var(--ink-soft);
 }
 
+.shutdown-info-banner {
+  margin-top: 4px;
+  padding: 10px 12px;
+  border: 1px solid rgba(21, 59, 46, 0.16);
+  border-left: 3px solid var(--gold);
+  border-radius: var(--radius-sm);
+  background: #fffaf0;
+  color: var(--ink-soft);
+  font-size: 0.84rem;
+  line-height: 1.45;
+}
+
+.shutdown-refund-box {
+  margin-top: 8px;
+}
+
+.shutdown-mode-selector {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin: 10px 0 6px;
+}
+
+.shutdown-mode-card {
+  position: relative;
+  display: block;
+  cursor: pointer;
+}
+
+.shutdown-mode-card input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.shutdown-mode-card span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1.5px solid var(--border-soft);
+  border-radius: var(--radius-sm);
+  background: var(--bg-paper);
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--ink-soft);
+}
+
+.shutdown-mode-card input:checked + span {
+  background: var(--gold-tint);
+  color: var(--green);
+  border-color: var(--green);
+  box-shadow: 2px 2px 0px var(--green);
+}
+
+.shutdown-reason-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.shutdown-reason-chips .detail-chip {
+  width: auto;
+}
+
+.shutdown-reason-chips .detail-chip span {
+  min-height: 36px;
+  padding: 6px 12px;
+  font-size: 0.82rem;
+}
+
+@media (max-width: 640px) {
+  .shutdown-mode-selector {
+    grid-template-columns: 1fr;
+  }
+}
+
 .tx-event-actions {
   margin-top: 8px;
   display: flex;

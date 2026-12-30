@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Noto+Serif+SC:wght@500;700;900&family=Playfair+Display:ital,wght@0,600;0,800;1,600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./css/style.css?v=21" />
+  <link rel="stylesheet" href="./css/style.css?v=23" />
 </head>
 <body>
   <!-- Toast Notifications -->
@@ -1229,6 +1229,92 @@
                   </div>
                   <span class="field-error" data-edit-error-for="accountStatus"></span>
                 </div>
+
+                <div id="edit-shutdown-refund-info" class="shutdown-info-banner field-span-2 hidden" role="status">
+                  该订单已有退款记录，可直接保存关停。
+                </div>
+
+                <div id="edit-shutdown-refund-box" class="conditional-box shutdown-refund-box field-span-2 hidden">
+                  <div class="conditional-box-title">关停 / 退款处理</div>
+                  <p class="field-helper">已支付订单从 ON 关停为 OFF 时，需登记本次退款，或选择无需退款原因。</p>
+                  <div class="shutdown-mode-selector" role="radiogroup" aria-label="关停退款处理">
+                    <label class="shutdown-mode-card">
+                      <input type="radio" name="shutdownRefundMode" value="refund" />
+                      <span>有退款</span>
+                    </label>
+                    <label class="shutdown-mode-card">
+                      <input type="radio" name="shutdownRefundMode" value="no_refund" />
+                      <span>无需退款（¥0）</span>
+                    </label>
+                  </div>
+                  <span class="field-error" data-edit-error-for="shutdownRefund"></span>
+
+                  <div id="edit-shutdown-refund-fields" class="form-grid hidden">
+                    <div class="field-group">
+                      <label for="edit-shutdown-amount">退款金额 <span class="req-badge">必填</span></label>
+                      <input id="edit-shutdown-amount" name="shutdownRefundAmount" type="number" min="0.01" step="any" inputmode="decimal" placeholder="须大于 0，且不超过可退余额" />
+                      <p class="field-helper" id="edit-shutdown-net-hint">当前可退余额：—</p>
+                      <span class="field-error" data-edit-error-for="amount"></span>
+                    </div>
+                    <div class="field-group">
+                      <div class="label-with-action">
+                        <label for="edit-shutdown-date">退款日期 <span class="req-badge">必填</span></label>
+                        <button type="button" class="mini-helper-btn" id="edit-shutdown-date-today">今天</button>
+                      </div>
+                      <input id="edit-shutdown-date" name="shutdownRefundDate" type="date" />
+                      <span class="field-error" data-edit-error-for="transactionDate"></span>
+                    </div>
+                    <div class="field-group field-span-2">
+                      <label for="edit-shutdown-notes">备注 <span class="opt-badge" id="edit-shutdown-notes-badge">备注或截图至少一项</span></label>
+                      <input id="edit-shutdown-notes" name="shutdownRefundNotes" type="text" maxlength="500" placeholder="例如 10 天质保按比例退款" />
+                      <span class="field-error" data-edit-error-for="notes"></span>
+                    </div>
+                    <div class="field-group field-span-2">
+                      <label for="edit-shutdown-screenshot">退款截图 <span class="opt-badge">可多选</span></label>
+                      <div class="screenshot-uploader" data-screenshot-prefix="shutdown" id="edit-shutdown-screenshot-drop">
+                        <input id="edit-shutdown-screenshot" class="screenshot-file-input" type="file" multiple accept="image/*" />
+                        <div class="tx-shot-preview-list hidden" id="edit-shutdown-screenshot-preview-box"></div>
+                        <div class="screenshot-preview-actions">
+                          <button type="button" class="btn btn-outline btn-xs hidden" id="edit-shutdown-clear-screenshots">清空已选截图</button>
+                        </div>
+                        <p class="screenshot-hint">可一次选择或拖入多张聊天/转账截图，保存关停时一并记入退款流水。</p>
+                      </div>
+                      <span class="field-error" data-edit-error-for="screenshotUrl"></span>
+                    </div>
+                  </div>
+
+                  <div id="edit-shutdown-norefund-fields" class="hidden">
+                    <div class="field-group">
+                      <label>无需退款原因 <span class="req-badge">必填</span></label>
+                      <div class="shutdown-reason-chips" role="radiogroup" aria-label="无需退款原因">
+                        <label class="detail-chip"><input type="radio" name="shutdownRefundReason" value="到期未续费" /><span>到期未续费</span></label>
+                        <label class="detail-chip"><input type="radio" name="shutdownRefundReason" value="无质保" /><span>无质保</span></label>
+                        <label class="detail-chip"><input type="radio" name="shutdownRefundReason" value="超 10 天质保期" /><span>超 10 天质保期</span></label>
+                        <label class="detail-chip"><input type="radio" name="shutdownRefundReason" value="已抵扣至新单" /><span>已抵扣至新单</span></label>
+                        <label class="detail-chip"><input type="radio" name="shutdownRefundReason" value="其他" /><span>其他</span></label>
+                      </div>
+                      <span class="field-error" data-edit-error-for="reason"></span>
+                    </div>
+                    <div class="form-grid">
+                      <div class="field-group field-span-2">
+                        <label for="edit-shutdown-norefund-notes">补充说明 <span class="opt-badge" id="edit-shutdown-norefund-notes-badge">选填</span></label>
+                        <input id="edit-shutdown-norefund-notes" name="shutdownNoRefundNotes" type="text" maxlength="500" placeholder="可选；选择「其他」时必填" />
+                        <span class="field-error" data-edit-error-for="noRefundNotes"></span>
+                      </div>
+                      <div class="field-group field-span-2">
+                        <label for="edit-shutdown-norefund-screenshot">截图 <span class="opt-badge">可多选</span></label>
+                        <div class="screenshot-uploader" data-screenshot-prefix="shutdown-norefund" id="edit-shutdown-norefund-screenshot-drop">
+                          <input id="edit-shutdown-norefund-screenshot" class="screenshot-file-input" type="file" multiple accept="image/*" />
+                          <div class="tx-shot-preview-list hidden" id="edit-shutdown-norefund-screenshot-preview-box"></div>
+                          <div class="screenshot-preview-actions">
+                            <button type="button" class="btn btn-outline btn-xs hidden" id="edit-shutdown-norefund-clear-screenshots">清空已选截图</button>
+                          </div>
+                          <p class="screenshot-hint">可选。用于留下无需退款的对账截图。</p>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -1443,7 +1529,7 @@
           <h4>安全连接与更新说明：</h4>
           <ol>
             <li>管理员账号密码仅保存在你的 Google Sheet → <strong>Apps Script → 项目设置 → 脚本属性</strong>（<code>ADMIN_ACCOUNTS</code>），绝不写入代码仓库。</li>
-            <li>当前前端版本：<code>v17</code>，打开 App 会自动检查更新；若仍显示旧缓存，点下方按钮一键清除并重载。</li>
+            <li>当前前端版本：<code>v18</code>，打开 App 会自动检查更新；若仍显示旧缓存，点下方按钮一键清除并重载。</li>
           </ol>
         </div>
       </div>
@@ -1553,7 +1639,7 @@
     </div>
   </div>
 
-  <script src="./js/config.js?v=21" defer></script>
-  <script src="./js/app.js?v=21" defer></script>
+  <script src="./js/config.js?v=23" defer></script>
+  <script src="./js/app.js?v=23" defer></script>
 </body>
 </html>

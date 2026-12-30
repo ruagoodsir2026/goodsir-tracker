@@ -1,5 +1,5 @@
 /**
- * GoodSir Tracker — Google Apps Script Serverless Backend (v17 · Zero-amount refunds and linked old-order refund offsets)
+ * GoodSir Tracker — Google Apps Script Serverless Backend (v18 · Require refund logging when shutting down a paid ON account)
  *
  * 零硬编码密码、零硬编码密钥！
  * 所有敏感配置均保存在 Apps Script 的「项目设置 → 脚本属性（Script Properties）」中：
@@ -386,14 +386,40 @@ function doPost(e) {
             errors: validated.errors,
           });
         }
+        const updateActor = isServerSecretValid ? String(req.actor || '') : actor;
+        const shutdownPrep = prepareShutdownRefundOrReject(existingRecord, validated.data, payload);
+        if (!shutdownPrep.ok) {
+          return jsonResponse({
+            ok: false,
+            status: 400,
+            message: shutdownPrep.message,
+            errors: shutdownPrep.errors,
+          });
+        }
         const result = updateRecord(
           req.id,
           validated.data,
           req.expectedUpdatedAt || null,
-          isServerSecretValid ? String(req.actor || '') : actor
+          updateActor
         );
         if (result && result.ok && result.record) {
-          maybeLogInitialTransaction(result.record, isServerSecretValid ? String(req.actor || actor) : actor);
+          if (shutdownPrep.required && shutdownPrep.data) {
+            const logged = addTransaction(
+              buildShutdownRefundTransactionPayload(result.record, shutdownPrep.data),
+              updateActor
+            );
+            if (!logged || logged.ok === false) {
+              restoreRecordAfterFailedShutdown(existingRecord, updateActor);
+              return jsonResponse({
+                ok: false,
+                status: (logged && logged.status) || 500,
+                message:
+                  (logged && logged.message) || '关停退款流水写入失败，已回滚账号状态',
+                errors: logged && logged.errors,
+              });
+            }
+          }
+          maybeLogInitialTransaction(result.record, updateActor);
         }
         return jsonResponse(result);
       }
@@ -2147,6 +2173,7 @@ function computeLedgerSummaries(records, transactions) {
       totalRefunded: totals.totalRefunded,
       netReceived: totals.netReceived,
       hasRefund: totals.totalRefunded > 0,
+      hasRefundTransaction: hasRefundTransaction(transactions, record.id),
       transactionCount: totals.timeline.length,
     };
   }
@@ -2375,6 +2402,194 @@ function formatOrderCrossRef(record) {
 
 function remainingRefundableNet(record, transactions) {
   return computeOrderTotals(record, transactions).netReceived;
+}
+
+var SHUTDOWN_NO_REFUND_REASONS = ['到期未续费', '无质保', '超 10 天质保期', '已抵扣至新单', '其他'];
+
+function hasRefundTransaction(transactions, orderId) {
+  var target = String(orderId || '').replace(/^\s+|\s+$/g, '');
+  for (var i = 0; i < (transactions || []).length; i++) {
+    var tx = transactions[i];
+    if (String(tx.orderId || '').trim() === target && tx.type === 'Refund' && !tx.synthetic) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function normalizeAccountStatusValue(value) {
+  return String(value || '')
+    .replace(/^\s+|\s+$/g, '')
+    .toUpperCase();
+}
+
+function isPaidOnToOffTransition(existing, next) {
+  if (!existing || !next) return false;
+  return (
+    existing.paid === '是' &&
+    normalizeAccountStatusValue(existing.accountStatus) === 'ON' &&
+    normalizeAccountStatusValue(next.accountStatus) === 'OFF'
+  );
+}
+
+function parseShutdownRefund(payload) {
+  var raw = payload && payload.shutdownRefund;
+  if (raw === undefined || raw === null || raw === '') return null;
+  if (typeof raw !== 'object' || Object.prototype.toString.call(raw) === '[object Array]') {
+    return { invalid: true };
+  }
+  return raw;
+}
+
+function formatNoRefundNotes(reason, extraNotes) {
+  var base = '关停无需退款：' + String(reason || '').replace(/^\s+|\s+$/g, '');
+  var extra = String(extraNotes || '').replace(/^\s+|\s+$/g, '');
+  if (!extra) return base;
+  if (extra.indexOf('关停无需退款：') === 0) return extra;
+  return base + '；' + extra;
+}
+
+function validateShutdownRefund(options) {
+  var existing = options && options.existing;
+  var next = options && options.next;
+  var shutdownRefund = options && options.shutdownRefund;
+  var transactions = (options && options.transactions) || [];
+  if (!isPaidOnToOffTransition(existing, next)) {
+    return { ok: true, required: false, alreadyHasRefund: false, data: null };
+  }
+  var alreadyHasRefund = hasRefundTransaction(transactions, existing && existing.id);
+  if (alreadyHasRefund) {
+    return { ok: true, required: false, alreadyHasRefund: true, data: null };
+  }
+  var missingMessage = '已支付订单从 ON 关停为 OFF 时，请登记退款或选择无需退款原因。';
+  if (!shutdownRefund) {
+    return {
+      ok: false,
+      required: true,
+      alreadyHasRefund: false,
+      errors: { shutdownRefund: missingMessage },
+      message: missingMessage,
+    };
+  }
+  if (shutdownRefund.invalid) {
+    return {
+      ok: false,
+      required: true,
+      alreadyHasRefund: false,
+      errors: { shutdownRefund: '关停退款信息无效' },
+      message: '关停退款信息无效',
+    };
+  }
+
+  var errors = {};
+  var mode = String(shutdownRefund.mode || '').replace(/^\s+|\s+$/g, '');
+  var notes = String(shutdownRefund.notes !== undefined ? shutdownRefund.notes : '').replace(/^\s+|\s+$/g, '');
+  var screenshots = collectScreenshotUploads(shutdownRefund);
+  var transactionDate = normalizeTransactionDate(
+    shutdownRefund.transactionDate || shutdownRefund.date || todayIsoDate()
+  );
+  if (notes.length > 500) errors.notes = '备注最多 500 个字符';
+  if (!transactionDate) errors.transactionDate = '退款日期需为 YYYY-MM-DD';
+  if (screenshots.length > 8) errors.screenshotUrl = '每笔流水最多 8 张截图';
+  for (var s = 0; s < screenshots.length; s++) {
+    if (screenshots[s].data.length > 3600000) {
+      errors.screenshotUrl = '截图过大，请压缩后再上传';
+      break;
+    }
+  }
+
+  var amount = 0;
+  var reason = '';
+  var formattedNotes = notes;
+  if (mode === 'refund') {
+    var parsed = parseMoneyField(shutdownRefund.amount);
+    if (parsed.omitted || parsed.invalid || parsed.value <= 0) {
+      errors.amount = '退款金额需大于 0';
+    } else {
+      amount = parsed.value;
+      var remaining = remainingRefundableNet(existing, transactions);
+      if (amount > remaining) {
+        errors.amount = '退款金额不能超过当前可退余额（¥' + remaining + '）';
+      }
+    }
+    if (!notes && screenshots.length === 0) {
+      errors.notes = '有退款时请填写备注或上传退款截图';
+    }
+  } else if (mode === 'no_refund') {
+    reason = String(shutdownRefund.reason || '').replace(/^\s+|\s+$/g, '');
+    if (SHUTDOWN_NO_REFUND_REASONS.indexOf(reason) === -1) {
+      errors.reason = '请选择无需退款原因';
+    } else if (reason === '其他' && !notes) {
+      errors.notes = '选择「其他」时请填写补充说明';
+    }
+    amount = 0;
+    formattedNotes = formatNoRefundNotes(reason, notes);
+    if (formattedNotes.length > 500) errors.notes = '备注最多 500 个字符';
+  } else {
+    errors.shutdownRefund = '请选择「有退款」或「无需退款（¥0）」';
+  }
+
+  var errorKeys = Object.keys(errors);
+  if (errorKeys.length > 0) {
+    return {
+      ok: false,
+      required: true,
+      alreadyHasRefund: false,
+      errors: errors,
+      message: errors[errorKeys[0]],
+    };
+  }
+  return {
+    ok: true,
+    required: true,
+    alreadyHasRefund: false,
+    data: {
+      mode: mode,
+      amount: amount,
+      reason: reason,
+      notes: formattedNotes,
+      extraNotes: notes,
+      transactionDate: transactionDate,
+      screenshots: screenshots,
+      currency: (existing && existing.currency) || 'CNY',
+      plan: (existing && (existing.planDetail || existing.plan)) || '',
+    },
+  };
+}
+
+function prepareShutdownRefundOrReject(existing, next, payload) {
+  return validateShutdownRefund({
+    existing: existing,
+    next: next,
+    shutdownRefund: parseShutdownRefund(payload),
+    transactions: existing && existing.id ? listTransactions(existing.id) : [],
+  });
+}
+
+function buildShutdownRefundTransactionPayload(record, data) {
+  return {
+    orderId: record.id,
+    type: 'Refund',
+    plan: data.plan || record.planDetail || record.plan || '',
+    amount: data.amount,
+    currency: data.currency || record.currency || 'CNY',
+    transactionDate: data.transactionDate,
+    notes: data.notes || '',
+    screenshots: data.screenshots || [],
+  };
+}
+
+function restoreRecordAfterFailedShutdown(existing, actor) {
+  if (!existing || !existing.id) return;
+  var sheet = ensureRecordsSheet();
+  var packed = readRecordRows(sheet);
+  var rows = packed.coreRows;
+  for (var i = 0; i < rows.length; i++) {
+    if (String(rows[i][0] || '').trim() === String(existing.id || '').trim()) {
+      writeRecordRow(sheet, i + 2, existing);
+      return;
+    }
+  }
 }
 
 function parseRefundOffset(payload) {

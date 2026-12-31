@@ -78,7 +78,7 @@
   const state = {
     user: null,
     storage: null,
-    activeTab: 'register',
+    activeTab: 'records',
     records: [],
     admins: [],
     sortField: null,
@@ -802,11 +802,14 @@
     renderStorageStatus(storage);
     $('login-view').classList.add('hidden');
     $('app-view').classList.remove('hidden');
+    switchTab(DEFAULT_LANDING_TAB);
     updatePreviewSlip();
     loadRecords();
     loadPricing();
     startAutoRefresh();
   }
+
+  const DEFAULT_LANDING_TAB = 'records';
 
   function switchTab(tabName) {
     state.activeTab = tabName;
@@ -3374,124 +3377,110 @@
     mobileList.innerHTML = list
       .map((r) => {
         const soon = isUpcomingRenewal(r);
+        const currency = escapeHtml(r.currency || 'CNY');
         const priceText =
-          Number(r.price) === 0
-            ? `成交价 ${escapeHtml(r.currency)} 0（待定）`
-            : `成交价 ${escapeHtml(r.currency)} ${escapeHtml(formatPrice(r.price))}`;
-        const dateText = r.startDate === '0' ? '0（待定）' : escapeHtml(r.startDate);
+          Number(r.price) === 0 ? '0（待定）' : escapeHtml(formatPrice(r.price));
+        const summary = txSummaryFor(r.id);
+        const netHtml =
+          summary && Number.isFinite(Number(summary.netReceived))
+            ? `${currency} ${escapeHtml(formatPrice(summary.netReceived))}`
+            : '<span class="cell-muted">—</span>';
+        const refundHtml = summary && summary.hasRefund ? '<span class="tx-badge">有退款</span>' : '';
+        const planLabel = escapeHtml(orderPlanLabel(r) || r.plan || '—');
+        const isDelivered = r.delivered === '是';
+        const status = isDelivered ? String(r.accountStatus || '').toUpperCase() : '';
+        const statusBadgeHtml = status
+          ? `<button type="button" class="acct-badge mc-status-badge ${status === 'ON' ? 'acct-on' : 'acct-off'}" data-action="edit" data-id="${escapeHtml(r.id)}" title="在「修改」中调整 ON / OFF">${status === 'ON' ? '● ON' : '○ OFF'}</button>`
+          : '';
+        const warrantyClass = r.warrantyTier === 'Yes' ? 'yn-yes' : r.warrantyTier === 'No' ? 'yn-no' : '';
         const renewalText =
           !r.nextRenewalDate || r.nextRenewalDate === '0'
             ? '0（待定）'
             : `${escapeHtml(r.nextRenewalDate)}${renderRenewalBadgeHtml(r.nextRenewalDate)}`;
-        const operatorText = r.updatedBy ? escapeHtml(r.updatedBy) : '—';
-        const customerEmailHtml = r.email
-          ? `<button type="button" class="mc-copy-btn cell-mono" data-copy-text="${escapeHtml(r.email)}" data-copy-label="Email"><span>${escapeHtml(r.email)}</span><span class="mc-copy-hint">复制</span></button>`
-          : `<span class="cell-muted">未填</span>`;
-        const wechatHtml = r.wechat
-          ? `<button type="button" class="mc-copy-btn" data-copy-text="${escapeHtml(r.wechat)}" data-copy-label="微信号"><span>${escapeHtml(r.wechat)}</span><span class="mc-copy-hint">复制</span></button>`
-          : `<span class="cell-muted">未填</span>`;
-        const telegramHtml = r.telegram
-          ? `<button type="button" class="mc-copy-btn" data-copy-text="${escapeHtml(r.telegram)}" data-copy-label="Telegram账号"><span>${escapeHtml(r.telegram)}</span><span class="mc-copy-hint">复制</span></button>`
-          : `<span class="cell-muted">未填</span>`;
-        const phoneHtml = r.phone
-          ? `<a class="mc-link cell-mono" href="tel:${escapeHtml(r.phone.replace(/\s+/g, ''))}">${escapeHtml(r.phone)}</a>`
-          : `<span class="cell-muted">未填</span>`;
-        const planDetailTopHtml =
-          r.plan !== 'TBD' && r.planDetail
-            ? `<span class="plan-detail-tag">${escapeHtml(r.planDetail)}</span>`
-            : '';
-        const acctBadgeHtml =
-          r.delivered === '是' && r.accountStatus
-            ? `<span class="acct-badge ${r.accountStatus === 'ON' ? 'acct-on' : 'acct-off'}">${r.accountStatus === 'ON' ? '● ON' : '○ OFF'}</span>`
-            : '';
-        const deliveryEmailRowHtml =
-          r.delivered === '是' && r.deliveryEmail
-            ? `
-              <div class="mc-meta-item mc-meta-item-full">
-                <span class="mc-meta-label">交付号邮箱</span>
-                <span class="mc-meta-val">
-                  <button type="button" class="mc-copy-btn cell-mono" data-copy-text="${escapeHtml(r.deliveryEmail)}" data-copy-label="交付号邮箱">
-                    <span>${escapeHtml(r.deliveryEmail)}</span><span class="mc-copy-hint">复制</span>
-                  </button>
-                </span>
-              </div>
-            `
-            : '';
-        const tbdCommentRowHtml =
+        const startText = r.startDate === '0' ? '0（待定）' : escapeHtml(r.startDate || '—');
+        const deliveryEmailHtml =
+          isDelivered && r.deliveryEmail
+            ? `<button type="button" class="mc-copy-btn cell-mono" data-copy-text="${escapeHtml(r.deliveryEmail)}" data-copy-label="交付号邮箱"><span>${escapeHtml(r.deliveryEmail)}</span><span class="mc-copy-hint">复制</span></button>`
+            : '<span class="cell-muted">—</span>';
+        const contactBits = [];
+        if (r.email) {
+          contactBits.push(
+            `<button type="button" class="mc-copy-btn cell-mono" data-copy-text="${escapeHtml(r.email)}" data-copy-label="Email"><span>${escapeHtml(r.email)}</span><span class="mc-copy-hint">复制</span></button>`
+          );
+        }
+        if (r.wechat) contactBits.push(`<span>微信 ${escapeHtml(r.wechat)}</span>`);
+        if (r.telegram) contactBits.push(`<span>TG ${escapeHtml(r.telegram)}</span>`);
+        if (r.phone) {
+          contactBits.push(
+            `<a class="mc-link cell-mono" href="tel:${escapeHtml(String(r.phone).replace(/\s+/g, ''))}">${escapeHtml(r.phone)}</a>`
+          );
+        }
+        const contactHtml = contactBits.length
+          ? `<div class="mc-contact">${contactBits.join('<span class="mc-contact-sep" aria-hidden="true">·</span>')}</div>`
+          : '';
+        const tbdHtml =
           r.plan === 'TBD' && r.planDetail
-            ? `
-              <div class="mc-meta-item mc-meta-item-full">
-                <span class="mc-meta-label">TBD 备注</span>
-                <span class="mc-meta-val">${escapeHtml(r.planDetail)}</span>
-              </div>
-            `
+            ? `<div class="mc-contact"><span class="mc-meta-label">TBD 备注</span> <span>${escapeHtml(r.planDetail)}</span></div>`
             : '';
+        const shotHref = screenshotHref(r.paymentScreenshot);
+        const shotBtnHtml = shotHref
+          ? `<button type="button" class="btn btn-outline btn-sm" data-view-screenshot="${escapeHtml(shotHref)}">截图</button>`
+          : '';
 
         return `
-          <article class="record-mobile-card ${soon ? 'card-renewal-soon' : ''}" data-record-id="${escapeHtml(r.id)}">
+          <article class="record-mobile-card ${soon ? 'card-renewal-soon' : ''} ${status === 'OFF' ? 'card-status-off' : ''}" data-record-id="${escapeHtml(r.id)}">
             <div class="mc-top">
               <div class="mc-name">${escapeHtml(r.name)}</div>
-              <div class="mc-plan-group">
-                <span class="plan-pill plan-${escapeHtml(r.plan)}">${escapeHtml(r.plan)}</span>
-                ${planDetailTopHtml}
+              <div class="mc-badges">
+                <span class="plan-pill plan-${escapeHtml(r.plan)}">${planLabel}</span>
+                <span class="yn-badge ${warrantyClass}">${escapeHtml(warrantyTierLabel(r.warrantyTier))}</span>
+                ${statusBadgeHtml}
               </div>
             </div>
 
-            <div class="mc-price-row">
-              <span class="mc-price">${priceText}${renderTxBadgeHtml(r)}</span>
-              <div class="mc-badges">
-                <span class="yn-badge ${r.paid === '是' ? 'yn-yes' : 'yn-no'}">支付：${r.paid === '是' ? '是' : '否'}</span>
-                <span class="yn-badge ${r.delivered === '是' ? 'yn-yes' : 'yn-no'}">交付：${r.delivered === '是' ? '是' : '否'}</span>
-                <span class="yn-badge ${r.warrantyTier === 'Yes' ? 'yn-yes' : r.warrantyTier === 'No' ? 'yn-no' : ''}">${escapeHtml(warrantyTierLabel(r.warrantyTier))}</span>
-                ${acctBadgeHtml}
+            <div class="mc-chip-row">
+              <span class="yn-badge ${r.paid === '是' ? 'yn-yes' : 'yn-no'}">支付：${r.paid === '是' ? '是' : '否'}</span>
+              <span class="yn-badge ${isDelivered ? 'yn-yes' : 'yn-no'}">交付：${isDelivered ? '是' : '否'}</span>
+              ${refundHtml}
+            </div>
+
+            <div class="mc-money-row">
+              <div class="mc-money">
+                <span class="mc-meta-label">成交价</span>
+                <strong class="mc-price">${currency} ${priceText}</strong>
+              </div>
+              <div class="mc-money">
+                <span class="mc-meta-label">公司实收净额</span>
+                <strong class="mc-net">${netHtml}</strong>
               </div>
             </div>
 
             <div class="mc-meta-grid">
               <div class="mc-meta-item mc-meta-item-full">
-                <span class="mc-meta-label">Email</span>
-                <span class="mc-meta-val">${customerEmailHtml}</span>
+                <span class="mc-meta-label">交付号邮箱</span>
+                <span class="mc-meta-val">${deliveryEmailHtml}</span>
               </div>
               <div class="mc-meta-item">
-                <span class="mc-meta-label">微信号</span>
-                <span class="mc-meta-val">${wechatHtml}</span>
+                <span class="mc-meta-label">开始时间</span>
+                <span class="mc-meta-val cell-mono">${startText}</span>
               </div>
               <div class="mc-meta-item">
-                <span class="mc-meta-label">Telegram账号</span>
-                <span class="mc-meta-val">${telegramHtml}</span>
-              </div>
-              ${deliveryEmailRowHtml}
-              ${tbdCommentRowHtml}
-              <div class="mc-meta-item">
-                <span class="mc-meta-label">方案开始时间</span>
-                <span class="mc-meta-val cell-mono">${dateText}</span>
-              </div>
-              <div class="mc-meta-item">
-                <span class="mc-meta-label">下次续费时间</span>
+                <span class="mc-meta-label">到期 / 下次续费</span>
                 <span class="mc-meta-val cell-mono">${renewalText}</span>
               </div>
-              <div class="mc-meta-item">
-                <span class="mc-meta-label">电话</span>
-                <span class="mc-meta-val">${phoneHtml}</span>
-              </div>
-              <div class="mc-meta-item">
-                <span class="mc-meta-label">最后操作人</span>
-                <span class="mc-meta-val">${operatorText}</span>
-              </div>
-              <div class="mc-meta-item mc-meta-item-full">
-                <span class="mc-meta-label">收款截图</span>
-                <span class="mc-meta-val">${renderScreenshotCell(r.paymentScreenshot)}</span>
-              </div>
             </div>
+            ${contactHtml}
+            ${tbdHtml}
 
             <div class="mc-actions">
               <button type="button" class="btn btn-outline btn-sm" data-action="tx" data-id="${escapeHtml(r.id)}">
-                流水
+                收支流水
               </button>
               <button type="button" class="btn btn-outline btn-sm" data-action="edit" data-id="${escapeHtml(r.id)}">
                 修改
               </button>
-              <button type="button" class="btn btn-danger btn-sm" data-action="delete" data-id="${escapeHtml(r.id)}">
+              ${shotBtnHtml}
+              <button type="button" class="btn btn-danger btn-sm mc-delete-btn" data-action="delete" data-id="${escapeHtml(r.id)}">
                 删除
               </button>
             </div>
@@ -3689,6 +3678,7 @@
     $('admins-manage-btn').addEventListener('click', openAdminsModal);
     $('menu-pricing').addEventListener('click', openPricingModal);
     $('pricing-nav-btn').addEventListener('click', openPricingModal);
+    $('mobile-menu-pricing').addEventListener('click', openPricingModal);
     $('refresh-pricing-btn').addEventListener('click', () => loadPricing({ notify: true }));
     $('add-admin-form').addEventListener('submit', handleAddAdminSubmit);
     $('admins-list').addEventListener('click', (e) => {

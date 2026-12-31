@@ -3297,3 +3297,290 @@ code {
     font-size: 0.72rem;
   }
 }
+
+
+/* ==================== MOBILE-FIRST POLISH (GOO-22, < 768px) ==================== */
+@media (max-width: 767px) {
+  html,
+  body {
+    overflow-x: hidden;
+    max-width: 100%;
+  }
+
+  /* Compact single-row header: brand left, status / user / logout right */
+  .pricing-nav-btn {
+    display: none !important;
+  }
+
+  .top-nav-inner {
+    padding: 8px 12px;
+  }
+
+  .nav-actions {
+    flex-shrink: 0;
+  }
+
+  .main-container {
+    padding: 12px 12px calc(92px + env(safe-area-inset-bottom));
+  }
+
+  /* KPI 2x2 */
+  .kpi-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .kpi-card {
+    min-width: 0;
+  }
+
+  .kpi-sub {
+    overflow-wrap: anywhere;
+  }
+
+  /* Filters: full-width search, 3 compact selects + reset on one row */
+  .filter-controls {
+    grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+  }
+
+  #clear-filters-btn {
+    grid-column: auto;
+    min-height: 38px;
+    padding: 5px 10px;
+  }
+
+  .filter-controls select,
+  .search-box input,
+  .mobile-sort-select {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  /* Scannable order cards */
+  .record-mobile-card {
+    gap: 9px;
+    padding: 12px 13px;
+  }
+
+  .record-mobile-card.card-status-off {
+    opacity: 0.92;
+  }
+
+  .mc-top {
+    align-items: center;
+  }
+
+  .mc-name {
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  .mc-badges {
+    justify-content: flex-end;
+    flex: 0 1 auto;
+    max-width: 62%;
+  }
+
+  .mc-badges .plan-pill,
+  .mc-badges .yn-badge,
+  .mc-status-badge {
+    white-space: nowrap;
+  }
+
+  .mc-status-badge {
+    border: none;
+    cursor: pointer;
+    min-height: 28px;
+    padding: 3px 9px;
+    font: inherit;
+    font-size: 0.74rem;
+    font-weight: 800;
+    touch-action: manipulation;
+  }
+
+  .mc-chip-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+
+  .mc-money-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    padding: 8px 10px;
+    background: var(--bg-paper);
+    border-radius: 10px;
+  }
+
+  .mc-money {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .mc-money .mc-price {
+    font-size: 0.98rem;
+  }
+
+  .mc-net {
+    font-family: var(--font-mono);
+    font-size: 0.95rem;
+    font-weight: 700;
+    color: var(--ink);
+  }
+
+  .mc-contact {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 6px;
+    font-size: 0.76rem;
+    color: var(--ink-soft);
+    overflow-wrap: anywhere;
+  }
+
+  .mc-contact .mc-copy-btn {
+    font-size: 0.76rem;
+  }
+
+  .mc-contact-sep {
+    color: var(--ink-muted);
+  }
+
+  .mc-actions {
+    grid-template-columns: repeat(auto-fit, minmax(72px, 1fr));
+    gap: 7px;
+  }
+
+  .mc-actions .btn {
+    min-height: 42px;
+    padding: 6px 6px;
+    font-size: 0.84rem;
+    white-space: nowrap;
+  }
+
+  .mc-delete-btn {
+    opacity: 0.85;
+  }
+
+  /* Bottom tab bar: 订单 / + 新增 / 定价 */
+  .mobile-bottom-nav {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .bottom-nav-plus {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 999px;
+    background: var(--gold);
+    color: var(--ink);
+    font-size: 1.15rem;
+    font-weight: 800;
+    line-height: 1;
+  }
+
+  .bottom-nav-btn.active .bottom-nav-plus {
+    background: #fffdf8;
+    color: var(--green);
+  }
+
+  /* Full-width bottom sheets */
+  .modal-overlay {
+    padding: 0;
+    align-items: flex-end;
+    justify-content: stretch;
+  }
+
+  .modal-dialog,
+  .modal-dialog.modal-sm,
+  .modal-dialog.modal-lg,
+  .modal-dialog.modal-xl {
+    width: 100%;
+    max-width: 100%;
+    margin: auto 0 0 0;
+    max-height: 92vh;
+    max-height: 92dvh;
+    border-radius: 20px 20px 0 0;
+  }
+
+  .modal-header {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+  }
+
+  .modal-footer {
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
+    background: var(--bg-card);
+    padding-bottom: calc(11px + env(safe-area-inset-bottom));
+  }
+
+  .modal-dialog .form-grid,
+  .modal-dialog .tx-summary-bar {
+    grid-template-columns: 1fr;
+  }
+
+  .modal-dialog .field-span-2 {
+    grid-column: span 1;
+  }
+
+  .modal-dialog input,
+  .modal-dialog select,
+  .modal-dialog textarea,
+  .goodsir-form input,
+  .goodsir-form select,
+  .goodsir-form textarea {
+    font-size: 16px !important;
+  }
+
+  #tx-submit-btn {
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
+    min-height: 46px;
+    margin-bottom: env(safe-area-inset-bottom);
+    box-shadow: 0 -8px 16px rgba(255, 253, 249, 0.9);
+  }
+
+  .toast-container {
+    bottom: calc(84px + env(safe-area-inset-bottom));
+  }
+
+  /* Filters: 2-column grid so option text is never clipped */
+  .filter-controls {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  #clear-filters-btn {
+    grid-column: auto;
+  }
+
+  .filter-controls select {
+    padding: 6px 8px;
+    font-size: 16px;
+  }
+
+  /* Keep header badges on one line when they fit */
+  .mc-top {
+    flex-wrap: wrap;
+  }
+
+  .mc-badges {
+    max-width: 100%;
+    flex: 0 1 auto;
+  }
+
+  /* Toast sits under the compact header instead of covering cards */
+  .toast-container {
+    top: calc(60px + env(safe-area-inset-top));
+    bottom: auto;
+  }
+}

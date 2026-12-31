@@ -320,7 +320,7 @@ test('Apps Script source creates Transactions sheet and never writes GoodSirReco
   assert.match(src, /¥0 退款需填写备注或上传截图/);
   assert.match(src, /退款抵扣转入新单/);
   assert.match(src, /旧单退款抵扣写入失败，已回滚首付流水/);
-  assert.match(src, /v19 · Provider column on Transactions \+ composite provider pricing support/);
+  assert.match(src, /v20 · Authenticated private screenshot preview via getScreenshotData/);
   assert.match(src, /shutdownRefund/);
   assert.match(src, /关停无需退款：/);
   assert.match(src, /已支付订单从 ON 关停为 OFF 时/);

@@ -216,6 +216,90 @@
     return String(url || '').trim();
   }
 
+  // --- Drive screenshot preview helpers (mirror lib/screenshotPreview.js) ---
+  const DRIVE_FILE_ID_RE = /^[A-Za-z0-9_-]{10,}$/;
+
+  function extractDriveFileId(url) {
+    const raw = String(url || '').trim();
+    if (!raw || !/^https?:\/\//i.test(raw)) return '';
+    let parsed;
+    try {
+      parsed = new URL(raw);
+    } catch {
+      return '';
+    }
+    const host = parsed.hostname.toLowerCase();
+    const isDriveHost =
+      host === 'drive.google.com' ||
+      host === 'docs.google.com' ||
+      host === 'drive.usercontent.google.com' ||
+      host === 'lh3.googleusercontent.com';
+    if (!isDriveHost) return '';
+    const pathMatch = /\/(?:file\/d|d)\/([A-Za-z0-9_-]{10,})/.exec(parsed.pathname);
+    if (pathMatch && DRIVE_FILE_ID_RE.test(pathMatch[1])) return pathMatch[1];
+    const queryId = parsed.searchParams.get('id');
+    if (queryId && DRIVE_FILE_ID_RE.test(queryId)) return queryId;
+    return '';
+  }
+
+  function drivePreviewFallbackUrls(fileId) {
+    const id = String(fileId || '').trim();
+    if (!DRIVE_FILE_ID_RE.test(id)) return [];
+    return [
+      `https://drive.google.com/thumbnail?id=${id}&sz=w1600`,
+      `https://lh3.googleusercontent.com/d/${id}`,
+    ];
+  }
+
+  function screenshotOriginalHref(url) {
+    const raw = String(url || '').trim();
+    const id = extractDriveFileId(raw);
+    if (id) return `https://drive.google.com/file/d/${id}/view`;
+    return raw;
+  }
+
+  const driveScreenshotCache = new Map();
+
+  async function fetchDriveScreenshotDataUrl(fileId) {
+    if (driveScreenshotCache.has(fileId)) return driveScreenshotCache.get(fileId);
+    const data = await apiRequest('/api/screenshots/preview', {
+      method: 'POST',
+      body: JSON.stringify({ fileId }),
+    });
+    const dataUrl = data && typeof data.dataUrl === 'string' ? data.dataUrl : '';
+    if (!dataUrl.startsWith('data:image/')) {
+      throw new Error((data && data.message) || '截图加载失败');
+    }
+    driveScreenshotCache.set(fileId, dataUrl);
+    return dataUrl;
+  }
+
+  function setScreenshotModalStatus(text) {
+    const status = $('screenshot-modal-status');
+    if (!status) return;
+    status.textContent = text || '';
+    status.classList.toggle('hidden', !text);
+  }
+
+  function loadImageWithFallbacks(img, sources, onAllFailed) {
+    const queue = sources.slice();
+    const tryNext = () => {
+      const next = queue.shift();
+      if (!next) {
+        img.onerror = null;
+        img.removeAttribute('src');
+        if (onAllFailed) onAllFailed();
+        return;
+      }
+      img.onerror = tryNext;
+      img.onload = () => {
+        img.onerror = null;
+      };
+      img.src = next;
+    };
+    tryNext();
+  }
+
   function blobToBase64(blob) {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -424,18 +508,56 @@
     }
   }
 
-  function openScreenshotModal(url) {
+  let screenshotModalRequestSeq = 0;
+
+  async function openScreenshotModal(url) {
     const href = screenshotHref(url);
     if (!href) return;
+    const seq = ++screenshotModalRequestSeq;
     const img = $('screenshot-modal-image');
     const link = $('screenshot-modal-link');
-    img.src = href;
-    img.onerror = () => {
-      img.removeAttribute('src');
-    };
-    link.href = href;
+    img.onload = null;
+    img.onerror = null;
+    img.removeAttribute('src');
+    // Keep the original-image link pointing at the Drive viewer page (or the stored URL).
+    link.href = screenshotOriginalHref(href);
     $('screenshot-modal').classList.remove('hidden');
     document.body.style.overflow = 'hidden';
+    setScreenshotModalStatus('');
+
+    const fileId = extractDriveFileId(href);
+    if (!fileId) {
+      // Local uploads (/uploads/...), data: or blob: URLs load directly.
+      loadImageWithFallbacks(img, [href], () => setScreenshotModalStatus('截图加载失败，可点击下方「在新窗口打开原图」。'));
+      return;
+    }
+
+    // Drive files are private: ask the authenticated backend for the bytes.
+    setScreenshotModalStatus('正在加载截图...');
+    try {
+      const dataUrl = await fetchDriveScreenshotDataUrl(fileId);
+      if (seq !== screenshotModalRequestSeq) return;
+      img.src = dataUrl;
+      setScreenshotModalStatus('');
+      return;
+    } catch (err) {
+      if (seq !== screenshotModalRequestSeq) return;
+      if (err && err.status === 401) return;
+    }
+    // Fallback for publicly shared Drive files only.
+    loadImageWithFallbacks(img, drivePreviewFallbackUrls(fileId), () => {
+      if (seq !== screenshotModalRequestSeq) return;
+      setScreenshotModalStatus(
+        '截图无法在应用内显示。若后端尚未更新到支持截图预览的版本，请先部署最新 Apps Script；也可点击下方「在新窗口打开原图」。'
+      );
+    });
+    img.addEventListener(
+      'load',
+      () => {
+        if (seq === screenshotModalRequestSeq && img.getAttribute('src')) setScreenshotModalStatus('');
+      },
+      { once: true }
+    );
   }
 
   function renderScreenshotCell(url) {
@@ -524,6 +646,8 @@
     } else if (url === '/api/auth/logout' && method === 'POST') {
       saveToken('');
       return { ok: true, message: '已退出登录' };
+    } else if (url === '/api/screenshots/preview' && method === 'POST') {
+      payload = { action: 'getScreenshotData', token, fileId: body.fileId };
     } else if (url === '/api/pricing' && method === 'GET') {
       payload = { action: 'getPricing', token };
     } else if ((url === '/api/transactions' || url.startsWith('/api/transactions?')) && method === 'GET') {
@@ -673,6 +797,8 @@
     state.user = user;
     state.storage = storage;
     $('current-admin-name').textContent = user.username;
+    applyDefaultTakeCommission();
+    syncCompanyReceivedField();
     renderStorageStatus(storage);
     $('login-view').classList.add('hidden');
     $('app-view').classList.remove('hidden');
@@ -1113,6 +1239,74 @@
     return commissions;
   }
 
+  const FOUNDER_SALESPEOPLE = ['goodsir1', 'goodsir2'];
+
+  /** goodsir1 / goodsir2 are founders and currently take no sales commission. */
+  function isFounderSalesperson(username) {
+    const name = String(username ?? '').trim().toLowerCase();
+    return FOUNDER_SALESPEOPLE.includes(name);
+  }
+
+  /** Default of the 是否拿销售提成 toggle: founders 否, everyone else 是. */
+  function defaultTakeCommission(username) {
+    return !isFounderSalesperson(username);
+  }
+
+  function positiveMoneyOrNull(value) {
+    if (value === null || value === undefined || String(value).trim() === '') return null;
+    const n = Number(value);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  }
+
+  /**
+   * Company net (公司实收) for a new paid order. Mirrors lib/pricing.js computeCompanyNet.
+   *  - takeCommission === false: company keeps the customer selling price S (or official P if S blank).
+   *  - takeCommission === true: floor = P - C; if 0 < S < P and (P - S) > C -> S; otherwise P - C.
+   */
+  function computeCompanyNet({ officialPrice, commission, sellingPrice, takeCommission } = {}) {
+    const P = positiveMoneyOrNull(officialPrice);
+    const cRaw =
+      commission === null || commission === undefined || String(commission).trim() === ''
+        ? null
+        : Number(commission);
+    const C = cRaw !== null && Number.isFinite(cRaw) && cRaw >= 0 ? cRaw : null;
+    const S = positiveMoneyOrNull(sellingPrice);
+    const takes = takeCommission !== false;
+
+    if (!takes) {
+      if (S !== null) return { amount: Math.round(S * 100) / 100, reason: 'no-commission-selling' };
+      if (P !== null) return { amount: Math.round(P * 100) / 100, reason: 'no-commission-official' };
+      return { amount: null, reason: 'unpriced' };
+    }
+    if (P === null || C === null) return { amount: null, reason: 'unpriced' };
+    const floor = Math.max(0, Math.round((P - C) * 100) / 100);
+    if (S !== null && S < P && P - S > C + 1e-9) {
+      return { amount: Math.round(S * 100) / 100, reason: 'discount-exceeds-commission' };
+    }
+    return { amount: floor, reason: 'official-minus-commission' };
+  }
+
+  /** Read the 是否拿销售提成 toggle; falls back to the logged-in user's default. */
+  function readTakeCommission() {
+    const checked =
+      typeof document !== 'undefined' && document.querySelector
+        ? document.querySelector('#register-form input[name="takeCommission"]:checked')
+        : null;
+    if (checked) return checked.value === '是';
+    return defaultTakeCommission(state.user && state.user.username);
+  }
+
+  /** Reset the 是否拿销售提成 toggle to the logged-in user's default. */
+  function applyDefaultTakeCommission() {
+    const take = defaultTakeCommission(state.user && state.user.username);
+    const value = take ? '是' : '否';
+    document
+      .querySelectorAll('#register-form input[name="takeCommission"]')
+      .forEach((input) => {
+        input.checked = input.value === value;
+      });
+  }
+
   /**
    * Look up the official company net (official price - commission) by the composite
    * key (provider / 购买方案, planDetail / 具体计划, warrantyTier).
@@ -1160,6 +1354,7 @@
     const helper = $('reg-company-received-helper');
     const recalcBtn = $('reg-recalc-company-received');
     const zeroBtn = $('reg-company-received-zero');
+    const commissionGroup = $('reg-take-commission-group');
     if (!form || !input) return;
 
     const values = readFormValues(form);
@@ -1171,6 +1366,12 @@
     input.disabled = !paid;
     if (zeroBtn) zeroBtn.disabled = !paid;
     if (recalcBtn) recalcBtn.disabled = !paid;
+    if (commissionGroup) {
+      commissionGroup.classList.toggle('is-disabled', !paid);
+      commissionGroup.querySelectorAll('input[name="takeCommission"]').forEach((el) => {
+        el.disabled = !paid;
+      });
+    }
     if (!paid) {
       input.value = '';
       input.placeholder = '未支付时无需填写';
@@ -1182,15 +1383,27 @@
       return;
     }
 
-    input.placeholder = '官方价扣除提成后的公司实收，特殊抵扣可改';
+    input.placeholder = '按定价与是否拿销售提成自动计算，特殊抵扣可改';
     const deal = lookupOfficialCompanyNet(values.plan, values.planDetail, values.warrantyTier);
+    const takeCommission = readTakeCommission();
+    const username = state.user && state.user.username;
+    const founder = isFounderSalesperson(username);
+    const currency = values.currency || 'CNY';
+    const net = computeCompanyNet({
+      officialPrice: deal ? deal.officialPrice : null,
+      commission: deal ? deal.commission : null,
+      sellingPrice: values.price,
+      takeCommission,
+    });
+    const autoAmount = net.amount;
+
     if (force) state.companyReceivedManualOverride = false;
-    if (deal && (force || !state.companyReceivedManualOverride)) {
+    if (autoAmount !== null && (force || !state.companyReceivedManualOverride)) {
       state.applyingAutoCompanyReceived = true;
-      input.value = String(deal.companyReceivedAmount);
+      input.value = String(autoAmount);
       state.applyingAutoCompanyReceived = false;
-    } else if (!deal && !state.companyReceivedManualOverride && String(input.value ?? '').trim() !== '') {
-      // No official price for this (购买方案, 具体计划, Warranty Tier): drop the stale
+    } else if (autoAmount === null && !state.companyReceivedManualOverride && String(input.value ?? '').trim() !== '') {
+      // Cannot auto-compute (e.g. unpriced plan while taking commission): drop the stale
       // auto-filled amount. A value the user typed manually is kept.
       state.applyingAutoCompanyReceived = true;
       input.value = '';
@@ -1201,29 +1414,48 @@
     const received = receivedRaw === '' ? null : Number(receivedRaw);
     const priceRaw = String(values.price ?? '').trim();
     const price = priceRaw === '' ? null : Number(priceRaw);
-    const currency = values.currency || 'CNY';
     const bits = [];
     let helperClass = 'field-helper';
 
     if (state.companyReceivedManualOverride) {
-      if (deal) {
-        bits.push(`已手动修改公司实收（定价表标准实收 ${formatHelperMoney(deal.companyReceivedAmount, currency)}）`);
+      if (autoAmount !== null) {
+        bits.push(`已手动修改公司实收（自动计算值 ${formatHelperMoney(autoAmount, currency)}）`);
       } else {
         bits.push('已手动修改公司实收');
       }
       helperClass = 'field-helper is-manual';
       if (recalcBtn) recalcBtn.classList.remove('hidden');
-    } else if (deal) {
+    } else if (net.reason === 'no-commission-selling') {
       bits.push(
-        `已按最新定价表自动计算：官方价 ${formatHelperMoney(deal.officialPrice, currency)} - ${deal.planDetail} 提成 ${formatHelperMoney(deal.commission, currency)} = 公司实收 ${formatHelperMoney(deal.companyReceivedAmount, currency)}（超出官方价的溢价归销售，特殊抵扣可直接修改）`
+        `${founder && !takeCommission ? '创始人免提成' : '不拿销售提成'}：按成交价 ${formatHelperMoney(autoAmount, currency)}`
+      );
+      if (recalcBtn) recalcBtn.classList.add('hidden');
+    } else if (net.reason === 'no-commission-official') {
+      bits.push(
+        `${founder && !takeCommission ? '创始人免提成' : '不拿销售提成'}：尚未填写成交价，暂按官方定价 ${formatHelperMoney(autoAmount, currency)}`
+      );
+      if (recalcBtn) recalcBtn.classList.add('hidden');
+    } else if (net.reason === 'discount-exceeds-commission') {
+      bits.push(
+        `低于定价且差额超提成：按成交价 ${formatHelperMoney(autoAmount, currency)}（官方定价 ${formatHelperMoney(deal.officialPrice, currency)} - 成交价 ${formatHelperMoney(price, currency)} = 差额 ${formatHelperMoney(Math.round((deal.officialPrice - price) * 100) / 100, currency)} > 提成 ${formatHelperMoney(deal.commission, currency)}，视为销售无提成）`
+      );
+      if (recalcBtn) recalcBtn.classList.add('hidden');
+    } else if (net.reason === 'official-minus-commission') {
+      bits.push(
+        `官方定价 ${formatHelperMoney(deal.officialPrice, currency)} - 提成 ${formatHelperMoney(deal.commission, currency)} = ${formatHelperMoney(autoAmount, currency)}（超出官方价的溢价归销售，特殊抵扣可直接修改）`
       );
       if (recalcBtn) recalcBtn.classList.add('hidden');
     } else {
-      bits.push('当前计划暂无定价表官方价，请手动填写公司实收首付（扣抽成后实际到账）。');
+      bits.push(
+        takeCommission
+          ? '当前计划暂无定价表官方价，请手动填写公司实收首付（扣抽成后实际到账）。'
+          : '不拿销售提成，但尚未填写成交价且当前计划暂无官方价，请手动填写公司实收首付。'
+      );
       if (recalcBtn) recalcBtn.classList.add('hidden');
     }
 
     if (
+      takeCommission &&
       deal &&
       price !== null &&
       Number.isFinite(price) &&
@@ -1240,7 +1472,7 @@
       if (received > price + 0.009) {
         bits.push('公司实收高于客户成交价，请确认是否填错。');
         helperClass = 'field-helper is-warning';
-      } else if (!state.companyReceivedManualOverride && Math.abs(received - price) < 0.009) {
+      } else if (!state.companyReceivedManualOverride && Math.abs(received - price) < 0.009 && takeCommission && net.reason !== 'discount-exceeds-commission') {
         bits.push('无差额，全额到账');
       } else if (received < price - 0.009 && !deal) {
         const diff = Math.round((price - received) * 100) / 100;
@@ -1547,6 +1779,7 @@
     renderPlanDetailControl('reg', 'Claude', 'Pro');
     syncDeliveryExtraVisibility('reg', '否');
     syncPaymentScreenshotRequirement('reg', '否');
+    applyDefaultTakeCommission();
     state.companyReceivedManualOverride = false;
     state.refundOffsetCashManual = false;
     syncCompanyReceivedField();
@@ -3450,11 +3683,13 @@
     renderPlanDetailControl('reg', 'Claude', 'Pro');
     syncDeliveryExtraVisibility('reg', '否');
     syncPaymentScreenshotRequirement('reg', '否');
+    applyDefaultTakeCommission();
     syncCompanyReceivedField();
     regForm.addEventListener('submit', handleRegisterSubmit);
     regForm.addEventListener('input', (e) => {
       if (e.target && e.target.name === 'companyReceivedAmount' && !state.applyingAutoCompanyReceived) {
-        state.companyReceivedManualOverride = true;
+        // Clearing the field drops the manual override so auto-calculation resumes.
+        state.companyReceivedManualOverride = String(e.target.value ?? '').trim() !== '';
       }
       if (e.target && (e.target.name === 'price' || e.target.name === 'currency')) {
         syncCompanyReceivedField();
@@ -3470,6 +3705,9 @@
       }
       if (e.target && e.target.name === 'delivered') {
         syncDeliveryExtraVisibility('reg', e.target.value);
+      }
+      if (e.target && e.target.name === 'takeCommission') {
+        syncCompanyReceivedField();
       }
       if (e.target && e.target.name === 'paid') {
         syncPaymentScreenshotRequirement('reg', e.target.value);

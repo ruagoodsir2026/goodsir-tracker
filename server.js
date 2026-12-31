@@ -477,6 +477,25 @@ function createApp(options = {}) {
           });
         }
 
+        if (pathname === '/api/screenshots/preview' && method === 'POST') {
+          if (typeof store.getScreenshotData !== 'function') {
+            return sendJson(res, 501, {
+              ok: false,
+              message: '当前存储后端不支持读取 Drive 截图预览。',
+            });
+          }
+          const body = await readJsonBody(req);
+          try {
+            const preview = await store.getScreenshotData(body.fileId || '');
+            return sendJson(res, 200, preview);
+          } catch (err) {
+            return sendJson(res, err.statusCode || 502, {
+              ok: false,
+              message: err.message || '截图加载失败',
+            });
+          }
+        }
+
         if (pathname === '/api/pricing' && method === 'GET') {
           if (typeof store.getPricing !== 'function') {
             return sendJson(res, 501, {

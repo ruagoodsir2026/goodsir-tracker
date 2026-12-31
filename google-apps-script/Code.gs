@@ -1,5 +1,5 @@
 /**
- * GoodSir Tracker — Google Apps Script Serverless Backend (v19 · Provider column on Transactions + composite provider pricing support)
+ * GoodSir Tracker — Google Apps Script Serverless Backend (v20 · Authenticated private screenshot preview via getScreenshotData)
  *
  * 零硬编码密码、零硬编码密钥！
  * 所有敏感配置均保存在 Apps Script 的「项目设置 → 脚本属性（Script Properties）」中：
@@ -233,6 +233,10 @@ function doPost(e) {
 
     if (action === 'getTransactions') {
       return jsonResponse(getTransactionsPayload(req.orderId || ''));
+    }
+
+    if (action === 'getScreenshotData') {
+      return jsonResponse(getScreenshotData(req.fileId || req.url || ''));
     }
 
     // --- 所有写入/修改/删除操作全部进入 Google 服务端排队锁 ---
@@ -1388,6 +1392,97 @@ function deleteRecord(id) {
     }
   }
   return false;
+}
+
+/**
+ * Authenticated screenshot preview (v20).
+ * Payment screenshots are stored PRIVATE in Drive, so browsers on GitHub Pages cannot
+ * render them directly. Logged-in GoodSir users fetch the bytes through this action.
+ * Only image files inside the "GoodSir Payment Screenshots" folder tree are served.
+ */
+var SCREENSHOT_PREVIEW_MAX_BYTES = 8 * 1024 * 1024;
+
+function extractDriveFileIdGs(value) {
+  var raw = String(value || '').replace(/^\s+|\s+$/g, '');
+  if (!raw) return '';
+  if (/^[A-Za-z0-9_-]{10,}$/.test(raw)) return raw;
+  var m = /\/(?:file\/d|d)\/([A-Za-z0-9_-]{10,})/.exec(raw);
+  if (m) return m[1];
+  m = /[?&]id=([A-Za-z0-9_-]{10,})/.exec(raw);
+  if (m) return m[1];
+  return '';
+}
+
+function findScreenshotRootFolderForPreview() {
+  var configuredId = getScreenshotFolderId();
+  if (configuredId) {
+    try {
+      return DriveApp.getFolderById(configuredId);
+    } catch (err) {
+      return null;
+    }
+  }
+  var existing = DriveApp.getFoldersByName(SCREENSHOT_FOLDER_NAME);
+  return existing.hasNext() ? existing.next() : null;
+}
+
+function isFolderInsideScreenshotRoot(folder, rootId, depth) {
+  if (!folder || depth > 10) return false;
+  if (folder.getId() === rootId) return true;
+  var parents = folder.getParents();
+  while (parents.hasNext()) {
+    if (isFolderInsideScreenshotRoot(parents.next(), rootId, depth + 1)) return true;
+  }
+  return false;
+}
+
+function isScreenshotFileInRoot(file, root) {
+  if (!file || !root) return false;
+  var rootId = root.getId();
+  var parents = file.getParents();
+  while (parents.hasNext()) {
+    if (isFolderInsideScreenshotRoot(parents.next(), rootId, 0)) return true;
+  }
+  return false;
+}
+
+function getScreenshotData(fileIdOrUrl) {
+  var fileId = extractDriveFileIdGs(fileIdOrUrl);
+  if (!fileId) {
+    return { ok: false, status: 400, message: '截图文件 ID 无效' };
+  }
+  var file;
+  try {
+    file = DriveApp.getFileById(fileId);
+  } catch (err) {
+    return { ok: false, status: 404, message: '未找到该截图文件' };
+  }
+  var root = findScreenshotRootFolderForPreview();
+  if (!isScreenshotFileInRoot(file, root)) {
+    return { ok: false, status: 403, message: '该文件不是收款截图' };
+  }
+  try {
+    if (file.isTrashed()) {
+      return { ok: false, status: 404, message: '该截图已被删除' };
+    }
+  } catch (err) {
+    // isTrashed may be unavailable; continue.
+  }
+  var blob = file.getBlob();
+  var mime = String(blob.getContentType() || '').toLowerCase();
+  if (mime.indexOf('image/') !== 0) {
+    return { ok: false, status: 415, message: '该文件不是图片' };
+  }
+  var bytes = blob.getBytes();
+  if (bytes.length > SCREENSHOT_PREVIEW_MAX_BYTES) {
+    return { ok: false, status: 413, message: '截图过大，请在新窗口打开原图' };
+  }
+  return {
+    ok: true,
+    fileId: fileId,
+    mimeType: mime,
+    dataUrl: 'data:' + mime + ';base64,' + Utilities.base64Encode(bytes),
+  };
 }
 
 function getScreenshotFolder() {

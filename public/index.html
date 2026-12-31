@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Noto+Serif+SC:wght@500;700;900&family=Playfair+Display:ital,wght@0,600;0,800;1,600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./css/style.css?v=23" />
+  <link rel="stylesheet" href="./css/style.css?v=24" />
 </head>
 <body>
   <!-- Toast Notifications -->
@@ -405,6 +405,21 @@
                   </div>
                 </div>
                 <span class="field-error" data-error-for="currency"></span>
+              </div>
+
+              <div class="field-group field-span-2" id="reg-take-commission-group">
+                <label>是否拿销售提成 <span class="opt-badge">默认按登录账号</span></label>
+                <div class="toggle-pair" role="radiogroup" aria-label="是否拿销售提成">
+                  <label class="toggle-chip toggle-yes">
+                    <input type="radio" name="takeCommission" value="是" checked />
+                    <span>✓ 是</span>
+                  </label>
+                  <label class="toggle-chip toggle-no">
+                    <input type="radio" name="takeCommission" value="否" />
+                    <span>✕ 否</span>
+                  </label>
+                </div>
+                <p class="field-helper">创始人（goodsir1 / goodsir2）默认「否」：公司实收 = 客户成交价。其他销售默认「是」：按官方定价扣提成；若成交价低于定价且差额大于提成，视为销售无提成，公司实收 = 成交价。</p>
               </div>
 
               <div class="field-group field-span-2" id="reg-company-received-group">
@@ -1608,6 +1623,7 @@
       </div>
       <div class="modal-body screenshot-modal-body">
         <img id="screenshot-modal-image" alt="收款截图" class="screenshot-modal-image" />
+        <p class="screenshot-hint" id="screenshot-modal-status" aria-live="polite"></p>
         <p class="muted-note">
           <a id="screenshot-modal-link" href="#" target="_blank" rel="noopener noreferrer">在新窗口打开原图</a>
         </p>
@@ -1639,7 +1655,7 @@
     </div>
   </div>
 
-  <script src="./js/config.js?v=23" defer></script>
-  <script src="./js/app.js?v=23" defer></script>
+  <script src="./js/config.js?v=24" defer></script>
+  <script src="./js/app.js?v=24" defer></script>
 </body>
 </html>

@@ -17,6 +17,7 @@ const {
   buildInitialTransactionFromRecord,
   hasInitialTransaction,
   applyParentSyncPatch,
+  validateParentSyncAgainstOrder,
   isoToDdMmYyyy,
   serializeScreenshotUrls,
   parseScreenshotUrls,
@@ -801,6 +802,10 @@ function createApp(options = {}) {
           if (!record) {
             return sendJson(res, 404, { ok: false, message: '未找到对应订单。' });
           }
+          const syncCheck = validateParentSyncAgainstOrder(record, validated.data);
+          if (!syncCheck.ok) {
+            return sendJson(res, 400, { ok: false, message: syncCheck.message, errors: syncCheck.errors });
+          }
           const existingTx = await store.listTransactions({ orderId: record.id });
           if (validated.data.type === 'Initial' && hasInitialTransaction(existingTx, record.id)) {
             return sendJson(res, 409, {
@@ -906,6 +911,10 @@ function createApp(options = {}) {
             const record = records.find((r) => r.id === existing.orderId);
             if (!record) {
               return sendJson(res, 404, { ok: false, message: '未找到对应订单。' });
+            }
+            const syncCheck = validateParentSyncAgainstOrder(record, validated.data);
+            if (!syncCheck.ok) {
+              return sendJson(res, 400, { ok: false, message: syncCheck.message, errors: syncCheck.errors });
             }
             if (validated.data.type === 'Initial') {
               const others = allTx.filter((tx) => tx.id !== txId);

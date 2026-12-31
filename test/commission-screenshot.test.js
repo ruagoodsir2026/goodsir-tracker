@@ -130,7 +130,7 @@ test('Preview modal uses authenticated backend for private Drive screenshots', (
   assert.match(gsSrc, /action === 'getScreenshotData'/);
   assert.match(gsSrc, /isScreenshotFileInRoot\(file, root\)/);
   assert.match(gsSrc, /setSharing\(DriveApp\.Access\.PRIVATE/);
-  assert.match(gsSrc.split('\n')[1], /v21/);
+  assert.match(gsSrc.split('\n')[1], /v22/);
 });
 
 test('New order form has commission toggle and wires it into company received sync', () => {

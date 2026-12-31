@@ -1,5 +1,5 @@
 /**
- * GoodSir Tracker — Google Apps Script Serverless Backend (v21 · Ignore ARRAYFORMULA rows when appending GoodSirRecords)
+ * GoodSir Tracker — Google Apps Script Serverless Backend (v22 · Sync order price and validate synced plan from transactions)
  *
  * 零硬编码密码、零硬编码密钥！
  * 所有敏感配置均保存在 Apps Script 的「项目设置 → 脚本属性（Script Properties）」中：
@@ -2436,12 +2436,31 @@ function validateTransactionInput(payload, existingScreenshot) {
   const syncNextRenewalDate = String(
     payload && payload.syncNextRenewalDate !== undefined ? payload.syncNextRenewalDate : ''
   ).replace(/^\s+|\s+$/g, '');
+  const rawSyncPrice =
+    payload && payload.syncPrice !== undefined && payload.syncPrice !== null
+      ? payload.syncPrice
+      : payload && payload.newPrice !== undefined && payload.newPrice !== null
+        ? payload.newPrice
+        : '';
+  const syncPriceProvided = String(rawSyncPrice).replace(/^\s+|\s+$/g, '') !== '';
+  let syncPrice = '';
   if (syncParent) {
     if (type !== 'Upgrade' && type !== 'Renewal') {
       errors.syncParent = '只有升级或续费可以同步更新订单';
     }
     if (syncNextRenewalDate && !isValidStartDate(syncNextRenewalDate)) {
       errors.syncNextRenewalDate = '下次续费时间格式需为 DD/MM/YYYY 或 0';
+    }
+    if (syncPriceProvided) {
+      const parsedSyncPrice =
+        typeof rawSyncPrice === 'number' || typeof rawSyncPrice === 'string'
+          ? Number(String(rawSyncPrice).replace(/^\s+|\s+$/g, ''))
+          : NaN;
+      if (!isFinite(parsedSyncPrice) || parsedSyncPrice < 0) {
+        errors.syncPrice = '同步后的客户成交价需为大于或等于 0 的数字';
+      } else {
+        syncPrice = Math.round(parsedSyncPrice * 100) / 100;
+      }
     }
   }
 
@@ -2470,6 +2489,7 @@ function validateTransactionInput(payload, existingScreenshot) {
       syncParent: syncParent,
       syncPlanDetail: syncParent && type === 'Upgrade' ? syncPlanDetail || plan : '',
       syncNextRenewalDate: syncParent ? syncNextRenewalDate : '',
+      syncPrice: syncParent && syncPriceProvided ? syncPrice : '',
       existingScreenshot: String(existingScreenshot || ''),
     },
   };
@@ -2969,13 +2989,41 @@ function maybeLogInitialTransaction(record, actor, refundOffset) {
   return { ok: true, transaction: initial };
 }
 
+function hasSyncPrice(data) {
+  return Boolean(data) && data.syncPrice !== undefined && data.syncPrice !== null && data.syncPrice !== '';
+}
+
+// Check the synced 具体计划 against the order's 购买方案 (only knowable once the order is loaded).
+// A legacy / custom value already stored on the order stays allowed so it is not rejected unchanged.
+function validateParentSyncAgainstOrder(record, data) {
+  if (!record || !data || !data.syncParent || data.type !== 'Upgrade') return { ok: true };
+  let detail = String(data.syncPlanDetail || '').replace(/^\s+|\s+$/g, '');
+  if (!detail) return { ok: true };
+  const plan = String(record.plan || '').replace(/^\s+|\s+$/g, '');
+  if (plan === 'Grok' && detail === 'Preimum') detail = 'Premium';
+  const allowed = PLAN_OPTIONS_MAP[plan] || [];
+  if (plan === 'TBD' || !allowed.length) return { ok: true };
+  let current = String(record.planDetail || '').replace(/^\s+|\s+$/g, '');
+  if (plan === 'Grok' && current === 'Preimum') current = 'Premium';
+  if (allowed.indexOf(detail) === -1 && detail !== current) {
+    const message = '请选择 ' + plan + ' 的具体计划（' + allowed.join(' / ') + '）';
+    return { ok: false, status: 400, message: message, errors: { syncPlanDetail: message } };
+  }
+  return { ok: true };
+}
+
 function syncParentOrderFromTransaction(record, data, actor) {
   if (!record || !data || !data.syncParent) return record;
   if (data.type !== 'Upgrade' && data.type !== 'Renewal') return record;
   const nextPlanDetail =
     data.type === 'Upgrade' && data.syncPlanDetail ? data.syncPlanDetail : record.planDetail;
   const nextRenewal = data.syncNextRenewalDate ? data.syncNextRenewalDate : record.nextRenewalDate;
-  if (nextPlanDetail === record.planDetail && nextRenewal === record.nextRenewalDate) {
+  const nextPrice = hasSyncPrice(data) ? Number(data.syncPrice) : record.price;
+  if (
+    nextPlanDetail === record.planDetail &&
+    nextRenewal === record.nextRenewalDate &&
+    Number(nextPrice) === Number(record.price)
+  ) {
     return record;
   }
   const sheet = ensureRecordsSheet();
@@ -2997,7 +3045,7 @@ function syncParentOrderFromTransaction(record, data, actor) {
     phone: record.phone,
     plan: record.plan,
     planDetail: nextPlanDetail,
-    price: record.price,
+    price: nextPrice,
     currency: record.currency,
     paid: record.paid,
     delivered: record.delivered,
@@ -3024,6 +3072,10 @@ function addTransaction(payload, actor) {
   const record = findRecordById(validated.data.orderId);
   if (!record) {
     return { ok: false, status: 404, message: '未找到对应订单。' };
+  }
+  const syncCheck = validateParentSyncAgainstOrder(record, validated.data);
+  if (!syncCheck.ok) {
+    return syncCheck;
   }
   const existingTx = listTransactions(record.id);
   if (validated.data.type === 'Initial' && hasInitialTransaction(existingTx, record.id)) {
@@ -3097,6 +3149,10 @@ function updateTransactionRow(id, payload, actor) {
   const record = findRecordById(existing.orderId);
   if (!record) {
     return { ok: false, status: 404, message: '未找到对应订单。' };
+  }
+  const syncCheck = validateParentSyncAgainstOrder(record, validated.data);
+  if (!syncCheck.ok) {
+    return syncCheck;
   }
   if (validated.data.type === 'Initial') {
     const others = [];

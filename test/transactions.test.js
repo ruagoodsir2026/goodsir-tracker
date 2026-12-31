@@ -14,6 +14,7 @@ const {
   transactionToRow,
   rowToTransaction,
   applyParentSyncPatch,
+  validateParentSyncAgainstOrder,
   parseScreenshotUrls,
   serializeScreenshotUrls,
   resolveInitialCompanyAmount,
@@ -320,7 +321,7 @@ test('Apps Script source creates Transactions sheet and never writes GoodSirReco
   assert.match(src, /¥0 退款需填写备注或上传截图/);
   assert.match(src, /退款抵扣转入新单/);
   assert.match(src, /旧单退款抵扣写入失败，已回滚首付流水/);
-  assert.match(src, /v21 · Ignore ARRAYFORMULA rows when appending GoodSirRecords/);
+  assert.match(src, /v22 · Sync order price and validate synced plan from transactions/);
   assert.match(src, /shutdownRefund/);
   assert.match(src, /关停无需退款：/);
   assert.match(src, /已支付订单从 ON 关停为 OFF 时/);
@@ -1002,4 +1003,252 @@ test('Local API edits an existing transaction amount, date, notes, and preserves
     await new Promise((resolve) => server.close(resolve));
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('Parent sync validates syncPrice and applies price together with plan and renewal', () => {
+  const base = {
+    orderId: 'GS-1',
+    type: 'Upgrade',
+    amount: 500,
+    plan: 'Ultra',
+    transactionDate: '2026-12-10',
+    syncParent: true,
+    syncPlanDetail: 'Ultra',
+    syncNextRenewalDate: '13/01/2027',
+  };
+  const synced = validateTransactionInput({ ...base, syncPrice: '1400.5' });
+  assert.equal(synced.ok, true);
+  assert.equal(synced.data.syncPrice, 1400.5);
+  assert.deepEqual(
+    applyParentSyncPatch({ planDetail: 'Max', nextRenewalDate: '13/12/2026', price: 1799 }, synced.data),
+    { planDetail: 'Ultra', nextRenewalDate: '13/01/2027', price: 1400.5 }
+  );
+
+  const blank = validateTransactionInput({ ...base, syncPrice: '' });
+  assert.equal(blank.ok, true);
+  assert.equal(blank.data.syncPrice, '');
+  assert.deepEqual(
+    applyParentSyncPatch({ planDetail: 'Max', nextRenewalDate: '13/12/2026', price: 1799 }, blank.data),
+    { planDetail: 'Ultra', nextRenewalDate: '13/01/2027' }
+  );
+
+  const zero = validateTransactionInput({ ...base, syncPrice: 0 });
+  assert.equal(zero.ok, true);
+  assert.equal(applyParentSyncPatch({ planDetail: 'Max', price: 1799 }, zero.data).price, 0);
+
+  const renewal = validateTransactionInput({
+    orderId: 'GS-1',
+    type: 'Renewal',
+    amount: 1400,
+    transactionDate: '2027-01-13',
+    syncParent: true,
+    syncPrice: 1500,
+    syncNextRenewalDate: '13/02/2027',
+  });
+  assert.equal(renewal.ok, true);
+  assert.deepEqual(applyParentSyncPatch({ planDetail: 'Ultra', price: 1400 }, renewal.data), {
+    nextRenewalDate: '13/02/2027',
+    price: 1500,
+  });
+
+  const unchecked = validateTransactionInput({ ...base, syncParent: false, syncPrice: -5 });
+  assert.equal(unchecked.ok, true);
+  assert.equal(unchecked.data.syncPrice, '');
+
+  for (const bad of [-1, 'abc', 'NaN', 'Infinity', true, {}]) {
+    const res = validateTransactionInput({ ...base, syncPrice: bad });
+    assert.equal(res.ok, false, 'should reject syncPrice ' + JSON.stringify(bad));
+    assert.equal(res.errors.syncPrice, '同步后的客户成交价需为大于或等于 0 的数字');
+  }
+});
+
+test('Synced 具体计划 must belong to the order 购买方案 unless it is the stored legacy value', () => {
+  const claude = { plan: 'Claude', planDetail: 'Max' };
+  const ok = validateParentSyncAgainstOrder(claude, {
+    syncParent: true,
+    type: 'Upgrade',
+    syncPlanDetail: 'Ultra',
+  });
+  assert.equal(ok.ok, true);
+  const bad = validateParentSyncAgainstOrder(claude, {
+    syncParent: true,
+    type: 'Upgrade',
+    syncPlanDetail: 'Pro 200',
+  });
+  assert.equal(bad.ok, false);
+  assert.match(bad.message, /请选择 Claude 的具体计划/);
+  const legacy = validateParentSyncAgainstOrder(
+    { plan: 'Claude', planDetail: 'Team Legacy' },
+    { syncParent: true, type: 'Upgrade', syncPlanDetail: 'Team Legacy' }
+  );
+  assert.equal(legacy.ok, true);
+  const renewal = validateParentSyncAgainstOrder(claude, {
+    syncParent: true,
+    type: 'Renewal',
+    syncPlanDetail: 'Pro 200',
+  });
+  assert.equal(renewal.ok, true);
+  const tbd = validateParentSyncAgainstOrder(
+    { plan: 'TBD', planDetail: '' },
+    { syncParent: true, type: 'Upgrade', syncPlanDetail: 'anything' }
+  );
+  assert.equal(tbd.ok, true);
+});
+
+test('Local API syncs new selling price to the order and rejects invalid price or plan', async () => {
+  const { dir, file } = createTempDbPath();
+  const { server } = createApp({
+    adminAccounts: 'sir1:pass111',
+    sessionSecret: 'unit-test-secret',
+    screenshotDir: path.join(dir, 'screenshots'),
+    storeOptions: { storageMode: 'local', localFilePath: file, seedDemo: false },
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const baseUrl = 'http://127.0.0.1:' + server.address().port;
+  try {
+    const loginRes = await fetch(baseUrl + '/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'sir1', password: 'pass111' }),
+    });
+    const cookie = loginRes.headers.get('set-cookie')?.split(';')[0] || '';
+    const createRes = await fetch(baseUrl + '/api/records', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        name: 'Cong',
+        email: 'cong@example.com',
+        plan: 'Claude',
+        planDetail: 'Max',
+        price: 1799,
+        currency: 'CNY',
+        paid: '是',
+        delivered: '是',
+        deliveryEmail: 'cong.claude@goodsir.vip',
+        accountStatus: 'ON',
+        startDate: '09/12/2026',
+        nextRenewalDate: '09/01/2027',
+        warrantyTier: 'Yes',
+        paymentScreenshotData: TINY_PNG_BASE64,
+        paymentScreenshotMime: 'image/png',
+      }),
+    });
+    assert.equal(createRes.status, 201);
+    const created = (await createRes.json()).record;
+    const post = (body) =>
+      fetch(baseUrl + '/api/transactions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify({ orderId: created.id, currency: 'CNY', ...body }),
+      });
+    const getRecord = async () => {
+      const res = await fetch(baseUrl + '/api/records', { headers: { Cookie: cookie } });
+      return (await res.json()).records.find((r) => r.id === created.id);
+    };
+
+    const upgradeRes = await post({
+      type: 'Upgrade',
+      amount: 300,
+      transactionDate: '2026-12-20',
+      plan: 'Ultra',
+      syncParent: true,
+      syncPlanDetail: 'Ultra',
+      syncPrice: 1400,
+      syncNextRenewalDate: '13/01/2027',
+    });
+    assert.equal(upgradeRes.status, 201);
+    const upgraded = await upgradeRes.json();
+    assert.equal(upgraded.record.planDetail, 'Ultra');
+    assert.equal(upgraded.record.price, 1400);
+    assert.equal(upgraded.record.nextRenewalDate, '13/01/2027');
+
+    const renewalRes = await post({
+      type: 'Renewal',
+      amount: 1400,
+      transactionDate: '2027-01-13',
+      plan: 'Ultra',
+      syncParent: true,
+      syncPrice: '',
+      syncNextRenewalDate: '13/02/2027',
+    });
+    assert.equal(renewalRes.status, 201);
+    const renewed = await renewalRes.json();
+    assert.equal(renewed.record.price, 1400);
+    assert.equal(renewed.record.planDetail, 'Ultra');
+    assert.equal(renewed.record.nextRenewalDate, '13/02/2027');
+
+    const before = await getRecord();
+    const txCountBefore = (await (await fetch(baseUrl + '/api/transactions?orderId=' + encodeURIComponent(created.id), { headers: { Cookie: cookie } })).json()).transactions.length;
+
+    const negative = await post({
+      type: 'Upgrade',
+      amount: 10,
+      transactionDate: '2027-01-20',
+      syncParent: true,
+      syncPlanDetail: 'Max',
+      syncPrice: -1,
+    });
+    assert.equal(negative.status, 400);
+    assert.equal((await negative.json()).errors.syncPrice, '同步后的客户成交价需为大于或等于 0 的数字');
+
+    const nonNumeric = await post({
+      type: 'Renewal',
+      amount: 10,
+      transactionDate: '2027-01-20',
+      syncParent: true,
+      syncPrice: 'abc',
+    });
+    assert.equal(nonNumeric.status, 400);
+
+    const wrongPlan = await post({
+      type: 'Upgrade',
+      amount: 10,
+      transactionDate: '2027-01-20',
+      syncParent: true,
+      syncPlanDetail: 'Pro 200',
+      syncPrice: 999,
+    });
+    assert.equal(wrongPlan.status, 400);
+    assert.match((await wrongPlan.json()).message, /请选择 Claude 的具体计划/);
+
+    const after = await getRecord();
+    assert.equal(after.price, before.price);
+    assert.equal(after.planDetail, before.planDetail);
+    assert.equal(after.nextRenewalDate, before.nextRenewalDate);
+    const txCountAfter = (await (await fetch(baseUrl + '/api/transactions?orderId=' + encodeURIComponent(created.id), { headers: { Cookie: cookie } })).json()).transactions.length;
+    assert.equal(txCountAfter, txCountBefore);
+
+    // Editing an existing transaction can also sync the price.
+    const editRes = await fetch(baseUrl + '/api/transactions/' + encodeURIComponent(renewed.transaction.id), {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        type: 'Renewal',
+        amount: 1400,
+        transactionDate: '2027-01-13',
+        syncParent: true,
+        syncPrice: 1350,
+      }),
+    });
+    assert.equal(editRes.status, 200);
+    assert.equal((await editRes.json()).record.price, 1350);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Frontend sync block uses plan option chips and a synced selling price field', () => {
+  const htmlSrc = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
+  assert.match(htmlSrc, /同步更新订单当前计划 \/ 成交价 \/ 下次续费时间/);
+  assert.match(htmlSrc, /id="tx-sync-plan-container"/);
+  assert.match(htmlSrc, /id="tx-sync-price" type="number" step="0.01" min="0"/);
+  assert.doesNotMatch(htmlSrc, /<input id="tx-sync-plan" type="text"/);
+  const appSrc = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'app.js'), 'utf8');
+  assert.match(appSrc, /function renderTxSyncPlanSelector/);
+  assert.match(appSrc, /name="txSyncPlanDetail"/);
+  assert.match(appSrc, /syncPrice: syncChecked \? syncPriceRaw : ''/);
+  const gsSrc = fs.readFileSync(path.join(__dirname, '..', 'google-apps-script', 'Code.gs'), 'utf8');
+  assert.match(gsSrc, /price: nextPrice/);
+  assert.match(gsSrc, /function validateParentSyncAgainstOrder/);
 });

@@ -2733,6 +2733,60 @@
     box.classList.remove('hidden');
   }
 
+  // Render 「同步后的具体计划」 as the same option chips used by the New/Edit Order form.
+  function renderTxSyncPlanSelector(record, currentValue) {
+    const container = $('tx-sync-plan-container');
+    const hidden = $('tx-sync-plan');
+    if (!container || !hidden) return;
+    const plan = (record && record.plan) || '';
+    const current = String(currentValue ?? (record && record.planDetail) ?? '').trim();
+    const label = $('tx-sync-plan-label');
+    const options = PLAN_OPTIONS_MAP[plan] || [];
+    if (plan === 'TBD' || !options.length) {
+      if (label) label.textContent = '同步后的具体计划 / 备注';
+      hidden.value = current;
+      container.innerHTML =
+        '<input id="tx-sync-plan-text" type="text" maxlength="300" value="' +
+        escapeHtml(current) +
+        '" placeholder="同步后的具体计划" />';
+      return;
+    }
+    if (label) label.textContent = '同步后的具体计划（' + plan + '）';
+    const normalized = plan === 'Grok' && current === 'Preimum' ? 'Premium' : current;
+    // Keep a legacy / custom value selectable so it is not silently changed.
+    const list = normalized && !options.includes(normalized) ? [...options, normalized] : options;
+    const chosen = normalized || options[0] || '';
+    hidden.value = chosen;
+    container.innerHTML =
+      '<div class="detail-selector" role="radiogroup" aria-label="同步后的具体计划">' +
+      list
+        .map(
+          (opt) =>
+            '<label class="detail-chip"><input type="radio" name="txSyncPlanDetail" value="' +
+            escapeHtml(opt) +
+            '"' +
+            (opt === chosen ? ' checked' : '') +
+            ' /><span>' +
+            escapeHtml(opt) +
+            (options.includes(opt) ? '' : '（当前）') +
+            '</span></label>'
+        )
+        .join('') +
+      '</div>';
+  }
+
+  function txSyncPricePlaceholder(record) {
+    const input = $('tx-sync-price');
+    if (!input) return;
+    if (!record || record.price === undefined || record.price === null || record.price === '') {
+      input.placeholder = '留空保持原价';
+      return;
+    }
+    const currency = record.currency || 'CNY';
+    const shown = currency === 'CNY' ? '¥' + record.price : record.price + ' ' + currency;
+    input.placeholder = '留空保持原价 ' + shown;
+  }
+
   function currentTxType() {
     const checked = document.querySelector('#tx-form input[name="txType"]:checked');
     return checked ? checked.value : 'Upgrade';
@@ -2948,7 +3002,9 @@
     $('tx-date').value = getTodayIsoDate();
     $('tx-currency').value = record.currency || 'CNY';
     $('tx-plan').value = record.planDetail || record.plan || '';
-    $('tx-sync-plan').value = record.planDetail || '';
+    renderTxSyncPlanSelector(record);
+    txSyncPricePlaceholder(record);
+    if ($('tx-sync-price')) $('tx-sync-price').value = '';
     $('tx-sync-renewal').value = record.nextRenewalDate || '';
     $('tx-sync-parent').checked = false;
     document.querySelectorAll('#tx-form input[name="txType"]').forEach((input) => {
@@ -3002,6 +3058,11 @@
       errors.amount = '请填写大于或等于 0 的金额';
     }
     if (!transactionDate) errors.transactionDate = '请选择交易日期';
+    const syncChecked = Boolean($('tx-sync-parent') && $('tx-sync-parent').checked && (type === 'Upgrade' || type === 'Renewal'));
+    const syncPriceRaw = $('tx-sync-price') ? $('tx-sync-price').value.trim() : '';
+    if (syncChecked && syncPriceRaw !== '' && (!Number.isFinite(Number(syncPriceRaw)) || Number(syncPriceRaw) < 0)) {
+      errors.syncPrice = '同步后的客户成交价需为大于或等于 0 的数字';
+    }
     const pendingForProof = Array.isArray(state.pendingScreenshots.tx) ? state.pendingScreenshots.tx : [];
     const editingForProof = editingTransaction();
     const existingProofUrls = editingForProof ? txScreenshotUrls(editingForProof) : [];
@@ -3036,6 +3097,7 @@
       syncParent: Boolean($('tx-sync-parent').checked && (type === 'Upgrade' || type === 'Renewal')),
       syncPlanDetail: $('tx-sync-plan').value.trim(),
       syncNextRenewalDate: $('tx-sync-renewal').value.trim(),
+      syncPrice: syncChecked ? syncPriceRaw : '',
     };
     if (pending.length) {
       payload.screenshots = pending.map((shot) => ({
@@ -4113,6 +4175,11 @@
     if (txForm) {
       txForm.addEventListener('submit', handleTxSubmit);
       txForm.addEventListener('change', (e) => {
+        if (e.target && e.target.name === 'txSyncPlanDetail') {
+          if ($('tx-sync-plan')) $('tx-sync-plan').value = e.target.value;
+          if ($('tx-plan') && currentTxType() === 'Upgrade') $('tx-plan').value = e.target.value;
+          return;
+        }
         if (e.target && (e.target.name === 'txType' || e.target.id === 'tx-sync-parent')) {
           if (e.target.name === 'txType' && e.target.value === 'Upgrade') {
             const record = state.records.find((r) => r.id === state.txOrderId);
@@ -4122,6 +4189,10 @@
         }
       });
       txForm.addEventListener('input', (e) => {
+        if (e.target && e.target.id === 'tx-sync-plan-text') {
+          if ($('tx-sync-plan')) $('tx-sync-plan').value = e.target.value;
+          return;
+        }
         if (e.target && (e.target.id === 'tx-amount' || e.target.id === 'tx-notes')) {
           syncTxFormForType();
         }

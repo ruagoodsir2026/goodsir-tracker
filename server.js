@@ -316,6 +316,7 @@ function createApp(options = {}) {
       notes: prepared.notes || '',
       operator: actor,
       createdAt: new Date().toISOString(),
+      provider: record.plan || '',
     });
   }
 
@@ -368,6 +369,7 @@ function createApp(options = {}) {
             paymentScreenshotMime: shot.mime,
             deliveryEmail: record.deliveryEmail || '',
             orderId: record.id,
+            provider: record.plan || '',
             plan: next.plan || record.planDetail || record.plan || '',
             startDate: isoToDdMmYyyy(next.transactionDate) || record.startDate,
           },
@@ -804,6 +806,7 @@ function createApp(options = {}) {
             notes: prepared.notes || '',
             operator: session.username,
             createdAt: new Date().toISOString(),
+            provider: record.plan || '',
           });
           let updatedRecord = record;
           const patch = applyParentSyncPatch(record, validated.data);

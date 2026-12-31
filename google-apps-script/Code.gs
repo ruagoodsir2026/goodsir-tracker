@@ -1,5 +1,5 @@
 /**
- * GoodSir Tracker — Google Apps Script Serverless Backend (v20 · Authenticated private screenshot preview via getScreenshotData)
+ * GoodSir Tracker — Google Apps Script Serverless Backend (v21 · Ignore ARRAYFORMULA rows when appending GoodSirRecords)
  *
  * 零硬编码密码、零硬编码密钥！
  * 所有敏感配置均保存在 Apps Script 的「项目设置 → 脚本属性（Script Properties）」中：
@@ -1284,9 +1284,25 @@ function findRecordById(id) {
   return null;
 }
 
+// 忽略 T:Z 等 ARRAYFORMULA 列；只按 A:B（ID / Name）判断最后一条订单
+function findNextRecordRow(sheet) {
+  const lastRow = sheet.getLastRow();
+  if (lastRow <= 1) return 2;
+  const rows = sheet.getRange(2, 1, lastRow - 1, 2).getValues();
+  for (let i = rows.length - 1; i >= 0; i--) {
+    for (let j = 0; j < 2; j++) {
+      const value = rows[i][j];
+      if (value !== null && value !== undefined && String(value).trim() !== '') {
+        return i + 3;
+      }
+    }
+  }
+  return 2;
+}
+
 function createRecordRow(record) {
   const sheet = ensureRecordsSheet();
-  const nextRow = Math.max(sheet.getLastRow() + 1, 2);
+  const nextRow = findNextRecordRow(sheet);
   writeRecordRow(sheet, nextRow, record);
   return record;
 }

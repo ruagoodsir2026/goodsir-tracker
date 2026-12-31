@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Noto+Serif+SC:wght@500;700;900&family=Playfair+Display:ital,wght@0,600;0,800;1,600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./css/style.css?v=25" />
+  <link rel="stylesheet" href="./css/style.css?v=26" />
 </head>
 <body>
   <!-- Toast Notifications -->
@@ -146,7 +146,7 @@
         <nav class="primary-menu desktop-only-menu" aria-label="主菜单">
           <button
             type="button"
-            class="menu-btn active"
+            class="menu-btn"
             data-tab="register"
             id="menu-register"
           >
@@ -155,7 +155,7 @@
           </button>
           <button
             type="button"
-            class="menu-btn"
+            class="menu-btn active"
             data-tab="records"
             id="menu-records"
           >
@@ -213,7 +213,7 @@
 
     <main class="main-container">
       <!-- ==================== MENU 1: 登记新用户 ==================== -->
-      <section id="panel-register" class="tab-panel active" aria-labelledby="menu-register">
+      <section id="panel-register" class="tab-panel hidden" aria-labelledby="menu-register">
         <div class="section-banner">
           <div>
             <h2>登记新用户</h2>
@@ -740,7 +740,7 @@
       </section>
 
       <!-- ==================== MENU 2: 查看所有用户 ==================== -->
-      <section id="panel-records" class="tab-panel hidden" aria-labelledby="menu-records">
+      <section id="panel-records" class="tab-panel active" aria-labelledby="menu-records">
         <div class="section-banner">
           <div>
             <h2>查看所有用户</h2>
@@ -993,23 +993,33 @@
       <button
         type="button"
         class="bottom-nav-btn active"
-        data-tab="register"
-        id="mobile-menu-register"
-      >
-        <span class="bottom-nav-icon">✒️</span>
-        <span class="bottom-nav-label">登记新用户</span>
-      </button>
-      <button
-        type="button"
-        class="bottom-nav-btn"
         data-tab="records"
         id="mobile-menu-records"
       >
         <span class="bottom-nav-icon-wrap">
-          <span class="bottom-nav-icon">📒</span>
+          <span class="bottom-nav-icon" aria-hidden="true">📒</span>
           <span id="mobile-records-count-badge" class="bottom-nav-badge">0</span>
         </span>
-        <span class="bottom-nav-label">查看所有用户</span>
+        <span class="bottom-nav-label">订单</span>
+      </button>
+      <button
+        type="button"
+        class="bottom-nav-btn bottom-nav-btn-add"
+        data-tab="register"
+        id="mobile-menu-register"
+      >
+        <span class="bottom-nav-icon bottom-nav-plus" aria-hidden="true">+</span>
+        <span class="bottom-nav-label">新增</span>
+      </button>
+      <button
+        type="button"
+        class="bottom-nav-btn"
+        id="mobile-menu-pricing"
+        aria-haspopup="dialog"
+        aria-controls="pricing-modal"
+      >
+        <span class="bottom-nav-icon" aria-hidden="true">💴</span>
+        <span class="bottom-nav-label">定价</span>
       </button>
     </nav>
   </div>
@@ -1662,7 +1672,7 @@
     </div>
   </div>
 
-  <script src="./js/config.js?v=25" defer></script>
-  <script src="./js/app.js?v=25" defer></script>
+  <script src="./js/config.js?v=26" defer></script>
+  <script src="./js/app.js?v=26" defer></script>
 </body>
 </html>

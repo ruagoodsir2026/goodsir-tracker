@@ -43,6 +43,7 @@ test('Transaction headers, row round-trip, and positive refund amounts stay cons
     'Notes',
     'Operator',
     'Created At',
+    'Provider',
   ]);
 
   const tx = {
@@ -319,7 +320,7 @@ test('Apps Script source creates Transactions sheet and never writes GoodSirReco
   assert.match(src, /¥0 退款需填写备注或上传截图/);
   assert.match(src, /退款抵扣转入新单/);
   assert.match(src, /旧单退款抵扣写入失败，已回滚首付流水/);
-  assert.match(src, /v18 · Require refund logging when shutting down a paid ON account/);
+  assert.match(src, /v19 · Provider column on Transactions \+ composite provider pricing support/);
   assert.match(src, /shutdownRefund/);
   assert.match(src, /关停无需退款：/);
   assert.match(src, /已支付订单从 ON 关停为 OFF 时/);
@@ -328,7 +329,7 @@ test('Apps Script source creates Transactions sheet and never writes GoodSirReco
   assert.doesNotMatch(src, /getRange\(2, ACCOUNT_ID_COLUMN[\s\S]{0,40}setValues/);
   assert.doesNotMatch(src, /getRange\('T1:Z1'\)\.setValues/);
   assert.match(src, /if \(kindToken\) monthPart \+= '-' \+ kindToken/);
-  assert.match(src, /if \(planToken\) monthPart \+= '-' \+ planToken/);
+  assert.match(src, /if \(planToken && planToken\.toLowerCase\(\) !== providerToken\.toLowerCase\(\)\) monthPart \+= '-' \+ planToken/);
   assert.match(src, /Screenshot URLs/);
   assert.match(src, /operator: '',/);
   const appSrc = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'app.js'), 'utf8');
@@ -428,7 +429,7 @@ test('Local API logs Initial, records Upgrade/Renewal/Refund, syncs parent order
     assert.ok(originalShot);
     assert.match(
       originalShot,
-      /^\/uploads\/screenshots\/ledger\.claude%40goodsir\.vip\/2026-12-initial-Max_/
+      /^\/uploads\/screenshots\/ledger\.claude%40goodsir\.vip\/2026-12-initial-Claude-Max_/
     );
 
     const listed = await fetch(`${baseUrl}/api/transactions?orderId=${encodeURIComponent(created.id)}`, {
@@ -467,10 +468,10 @@ test('Local API logs Initial, records Upgrade/Renewal/Refund, syncs parent order
     const upgraded = await upgradeRes.json();
     assert.equal(upgraded.transaction.type, 'Upgrade');
     assert.equal(upgraded.transaction.amount, 800);
-    assert.match(upgraded.transaction.screenshotUrl, /2026-12-upgrade-Ultra_/);
+    assert.match(upgraded.transaction.screenshotUrl, /2026-12-upgrade-Claude-Ultra_/);
     assert.match(
       upgraded.transaction.screenshotUrl,
-      /^\/uploads\/screenshots\/ledger\.claude%40goodsir\.vip\/2026-12-upgrade-Ultra_/
+      /^\/uploads\/screenshots\/ledger\.claude%40goodsir\.vip\/2026-12-upgrade-Claude-Ultra_/
     );
     assert.equal(upgraded.record.planDetail, 'Ultra');
     assert.equal(upgraded.record.nextRenewalDate, '13/01/2027');
@@ -496,10 +497,10 @@ test('Local API logs Initial, records Upgrade/Renewal/Refund, syncs parent order
     assert.equal(refundRes.status, 201);
     const refunded = await refundRes.json();
     assert.equal(refunded.transaction.amount, 400);
-    assert.match(refunded.transaction.screenshotUrl, /2026-12-refund-Ultra_/);
+    assert.match(refunded.transaction.screenshotUrl, /2026-12-refund-Claude-Ultra_/);
     assert.match(
       refunded.transaction.screenshotUrl,
-      /^\/uploads\/screenshots\/ledger\.claude%40goodsir\.vip\/2026-12-refund-Ultra_/
+      /^\/uploads\/screenshots\/ledger\.claude%40goodsir\.vip\/2026-12-refund-Claude-Ultra_/
     );
     assert.equal(refunded.transaction.screenshotUrls.length, 1);
 
@@ -523,8 +524,8 @@ test('Local API logs Initial, records Upgrade/Renewal/Refund, syncs parent order
     assert.equal(multiShotRes.status, 201);
     const multiShot = await multiShotRes.json();
     assert.equal(multiShot.transaction.screenshotUrls.length, 2);
-    assert.match(multiShot.transaction.screenshotUrls[0], /2026-12-refund-Ultra_/);
-    assert.match(multiShot.transaction.screenshotUrls[1], /2026-12-refund-Ultra_/);
+    assert.match(multiShot.transaction.screenshotUrls[0], /2026-12-refund-Claude-Ultra_/);
+    assert.match(multiShot.transaction.screenshotUrls[1], /2026-12-refund-Claude-Ultra_/);
     assert.notEqual(multiShot.transaction.screenshotUrls[0], multiShot.transaction.screenshotUrls[1]);
 
     const appendRes = await fetch(

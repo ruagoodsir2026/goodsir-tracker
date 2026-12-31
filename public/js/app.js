@@ -119,12 +119,6 @@
     refundOffsetCashManual: false,
   };
 
-  const DEFAULT_PLAN_COMMISSIONS = { Pro: 30, Max: 100, Ultra: 150 };
-  const DEFAULT_PLAN_OFFICIAL_PRICES = {
-    Pro: { No: 249, Yes: 379 },
-    Max: { No: 1199, Yes: 1899 },
-    Ultra: { No: 2299, Yes: 3999 },
-  };
 
   const $ = (id) => document.getElementById(id);
 
@@ -920,6 +914,33 @@
     `;
   }
 
+  const PRICING_PROVIDERS = ['Claude', 'ChatGPT', 'Gemini', 'Grok'];
+
+  // Fallback defaults used only when the live Pricing tab has no matching row.
+  // Keyed by provider (购买方案) so e.g. Gemini "Pro" never inherits Claude "Pro".
+  const DEFAULT_PROVIDER_PLAN_PRICES = {
+    Claude: {
+      Pro: { commission: 30, prices: { No: 249, Yes: 379 } },
+      Max: { commission: 100, prices: { No: 1199, Yes: 1899 } },
+      Ultra: { commission: 150, prices: { No: 2299, Yes: 3999 } },
+    },
+    ChatGPT: {
+      Plus: { commission: 20, prices: { No: 199, Yes: 300 } },
+      Business: { commission: 20, prices: { No: 299, Yes: 459 } },
+      'Pro 100': { commission: 70, prices: { No: 1099, Yes: 1749 } },
+      'Pro 200': { commission: 100, prices: { No: 1699, Yes: 2749 } },
+      'Pro 500': { commission: 100, prices: { No: 4799, Yes: 7999 } },
+    },
+  };
+
+  // Legacy bare-plan defaults (Claude), kept for backward compatibility.
+  const DEFAULT_PLAN_COMMISSIONS = { Pro: 30, Max: 100, Ultra: 150 };
+  const DEFAULT_PLAN_OFFICIAL_PRICES = {
+    Pro: { No: 249, Yes: 379 },
+    Max: { No: 1199, Yes: 1899 },
+    Ultra: { No: 2299, Yes: 3999 },
+  };
+
   function parsePricingMoney(value) {
     const raw = String(value ?? '')
       .replace(/[,，]/g, '')
@@ -945,7 +966,11 @@
   function headerLooksLikeNoWarrantyPrice(header) {
     const text = String(header || '').toLowerCase();
     if (headerLooksLikeCommission(header)) return false;
-    return text.includes('no warranty') || text.includes('without warranty') || text.includes('不退款');
+    return (
+      text.includes('no warranty') ||
+      text.includes('without warranty') ||
+      text.includes('不退款')
+    );
   }
 
   function headerLooksLikeYesWarrantyPrice(header) {
@@ -959,14 +984,82 @@
     );
   }
 
-  function extractPlanCatalog(pricing) {
-    const catalog = {};
-    for (const [planName, commission] of Object.entries(DEFAULT_PLAN_COMMISSIONS)) {
-      catalog[planName] = {
-        commission,
-        prices: { ...(DEFAULT_PLAN_OFFICIAL_PRICES[planName] || {}) },
-      };
+  function normalizePricingKey(value) {
+    return String(value ?? '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+  }
+
+  function canonicalProvider(value) {
+    const key = normalizePricingKey(value);
+    if (!key) return '';
+    return PRICING_PROVIDERS.find((provider) => provider.toLowerCase() === key) || String(value ?? '').trim();
+  }
+
+  function detectProviderInText(text) {
+    const value = String(text || '');
+    for (const provider of PRICING_PROVIDERS) {
+      if (new RegExp(provider, 'i').test(value)) return provider;
     }
+    return '';
+  }
+
+  function normalizePlanDetailKey(detail) {
+    return normalizePricingKey(detail)
+      .replace(/\s*[（(]\s*(standalone|单买)\s*[)）]\s*$/i, '')
+      .trim();
+  }
+
+  /**
+   * Split a Pricing row label into { provider, planDetail }.
+   * "Claude Pro" -> Claude / Pro; "Claude Ultra (Standalone)" -> Claude / Ultra;
+   * "ChatGPT Pro 100" -> ChatGPT / Pro 100.
+   * Bare legacy labels ("Pro", "Max", "Ultra") belong to the provider named in the
+   * section title, or to Claude when the section names no provider.
+   */
+  function splitPricingPlanLabel(label, sectionTitle = '') {
+    const raw = String(label ?? '').replace(/\s+/g, ' ').trim();
+    if (!raw) return null;
+    for (const provider of PRICING_PROVIDERS) {
+      const match = new RegExp('^' + provider + '\\b[\\s:：·\\-–—]*(.*)$', 'i').exec(raw);
+      if (match) {
+        const detail = normalizePlanDetailKey(match[1]);
+        return detail ? { provider, planDetail: detail } : null;
+      }
+    }
+    const sectionProvider = detectProviderInText(sectionTitle);
+    const detail = normalizePlanDetailKey(raw);
+    if (!detail) return null;
+    return { provider: sectionProvider || 'Claude', planDetail: detail };
+  }
+
+  function cloneDefaultPlanCatalog() {
+    const catalog = {};
+    for (const [provider, plans] of Object.entries(DEFAULT_PROVIDER_PLAN_PRICES)) {
+      catalog[provider] = {};
+      for (const [planDetail, entry] of Object.entries(plans)) {
+        catalog[provider][planDetail] = {
+          commission: entry.commission,
+          prices: { ...entry.prices },
+        };
+      }
+    }
+    return catalog;
+  }
+
+  function findCatalogEntry(bucket, planDetail) {
+    if (!bucket) return null;
+    if (bucket[planDetail]) return bucket[planDetail];
+    const wanted = normalizePlanDetailKey(planDetail);
+    for (const [key, entry] of Object.entries(bucket)) {
+      if (normalizePlanDetailKey(key) === wanted) return entry;
+    }
+    return null;
+  }
+
+  function extractPlanCatalog(pricing) {
+    const catalog = cloneDefaultPlanCatalog();
     const sections = pricing && Array.isArray(pricing.sections) ? pricing.sections : [];
     for (const section of sections) {
       if (!section || (section.kind && section.kind !== 'table')) continue;
@@ -978,29 +1071,64 @@
       const yesWarrantyIdx = headers.findIndex(headerLooksLikeYesWarrantyPrice);
       if (commissionIdx < 0 && noWarrantyIdx < 0 && yesWarrantyIdx < 0) continue;
       for (const row of section.rows || []) {
-        const planName = String((row && row[planIdx]) || '').trim();
-        if (!planName) continue;
-        if (!catalog[planName]) catalog[planName] = { commission: null, prices: {} };
+        const parsed = splitPricingPlanLabel(row && row[planIdx], section.title);
+        if (!parsed) continue;
+        if (!catalog[parsed.provider]) catalog[parsed.provider] = {};
+        const bucket = catalog[parsed.provider];
+        let key = Object.keys(bucket).find(
+          (existing) => normalizePlanDetailKey(existing) === parsed.planDetail
+        );
+        if (!key) {
+          key = parsed.planDetail;
+          bucket[key] = { commission: null, prices: {} };
+        }
+        const entry = bucket[key];
         if (commissionIdx >= 0) {
           const commission = parsePricingMoney(row && row[commissionIdx]);
-          if (commission !== null) catalog[planName].commission = commission;
+          if (commission !== null) entry.commission = commission;
         }
         if (noWarrantyIdx >= 0) {
           const noPrice = parsePricingMoney(row && row[noWarrantyIdx]);
-          if (noPrice !== null) catalog[planName].prices.No = noPrice;
+          if (noPrice !== null) entry.prices.No = noPrice;
         }
         if (yesWarrantyIdx >= 0) {
           const yesPrice = parsePricingMoney(row && row[yesWarrantyIdx]);
-          if (yesPrice !== null) catalog[planName].prices.Yes = yesPrice;
+          if (yesPrice !== null) entry.prices.Yes = yesPrice;
         }
       }
     }
     return catalog;
   }
 
-  function lookupOfficialCompanyNet(planDetail, warrantyTier) {
-    const catalog = extractPlanCatalog(state.pricing);
-    const entry = catalog[String(planDetail || '').trim()];
+  function extractPlanCommissions(pricing) {
+    const catalog = extractPlanCatalog(pricing);
+    const commissions = {};
+    for (const [provider, bucket] of Object.entries(catalog)) {
+      for (const [planDetail, entry] of Object.entries(bucket || {})) {
+        if (entry && entry.commission !== null && entry.commission !== undefined) {
+          commissions[provider + ' ' + planDetail] = entry.commission;
+        }
+      }
+    }
+    return commissions;
+  }
+
+  /**
+   * Look up the official company net (official price - commission) by the composite
+   * key (provider / 购买方案, planDetail / 具体计划, warrantyTier).
+   * Returns null when the provider/plan has no price, so callers can clear stale values.
+   */
+  function lookupOfficialCompanyNet(provider, planDetail, warrantyTier) {
+    const pricing = state.pricing;
+    const providerKey = canonicalProvider(provider);
+    if (!providerKey) return null;
+    const detail = String(planDetail || '').trim();
+    if (!detail) return null;
+    const catalog = extractPlanCatalog(pricing);
+    const providerBucketKey = Object.keys(catalog).find(
+      (key) => normalizePricingKey(key) === normalizePricingKey(providerKey)
+    );
+    const entry = providerBucketKey ? findCatalogEntry(catalog[providerBucketKey], detail) : null;
     if (!entry) return null;
     const tier = warrantyTier === 'Yes' ? 'Yes' : warrantyTier === 'No' ? 'No' : '';
     if (!tier) return null;
@@ -1008,12 +1136,14 @@
     const commission = entry.commission;
     if (officialPrice === null || officialPrice === undefined) return null;
     if (commission === null || commission === undefined) return null;
+    const companyReceivedAmount = Math.max(0, Math.round((officialPrice - commission) * 100) / 100);
     return {
-      planDetail: String(planDetail || '').trim(),
+      provider: providerBucketKey,
+      planDetail: detail,
       warrantyTier: tier,
       officialPrice,
       commission,
-      companyReceivedAmount: Math.max(0, Math.round((officialPrice - commission) * 100) / 100),
+      companyReceivedAmount,
     };
   }
 
@@ -1053,11 +1183,17 @@
     }
 
     input.placeholder = '官方价扣除提成后的公司实收，特殊抵扣可改';
-    const deal = lookupOfficialCompanyNet(values.planDetail, values.warrantyTier);
+    const deal = lookupOfficialCompanyNet(values.plan, values.planDetail, values.warrantyTier);
     if (force) state.companyReceivedManualOverride = false;
     if (deal && (force || !state.companyReceivedManualOverride)) {
       state.applyingAutoCompanyReceived = true;
       input.value = String(deal.companyReceivedAmount);
+      state.applyingAutoCompanyReceived = false;
+    } else if (!deal && !state.companyReceivedManualOverride && String(input.value ?? '').trim() !== '') {
+      // No official price for this (购买方案, 具体计划, Warranty Tier): drop the stale
+      // auto-filled amount. A value the user typed manually is kept.
+      state.applyingAutoCompanyReceived = true;
+      input.value = '';
       state.applyingAutoCompanyReceived = false;
     }
 

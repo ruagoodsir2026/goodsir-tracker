@@ -1,5 +1,5 @@
 /**
- * GoodSir Tracker — Google Apps Script Serverless Backend (v18 · Require refund logging when shutting down a paid ON account)
+ * GoodSir Tracker — Google Apps Script Serverless Backend (v19 · Provider column on Transactions + composite provider pricing support)
  *
  * 零硬编码密码、零硬编码密钥！
  * 所有敏感配置均保存在 Apps Script 的「项目设置 → 脚本属性（Script Properties）」中：
@@ -7,7 +7,7 @@
  *   - TOKEN_SECRET（自动生成）：首次运行时自动生成随机 64 位密钥并写入脚本属性，无需手动填写
  *   - API_SECRET（可选）：仅本地 Node.js 服务端直连时需要
  *   - SCREENSHOT_FOLDER_ID（可选）：收款截图保存的 Google Drive 根文件夹 ID；未配置时自动创建/复用「GoodSir Payment Screenshots」
- *     截图按「交付号邮箱 / YYYY-MM[-类型][-计划]_订单或流水ID_时间戳_随机后缀」扁平保存；交付号邮箱为空时回退到 unassigned/<orderId>/
+ *     截图按「交付号邮箱 / YYYY-MM[-类型][-购买方案Provider][-计划]_订单或流水ID_时间戳_随机后缀」扁平保存；交付号邮箱为空时回退到 unassigned/<orderId>/
  *     更新订单时保留历史月份文件与既有 Drive 链接，不迁移旧的「买家邮箱 / 方案」目录
  *
  * 部署清单 oauthScopes（见 google-apps-script/appsscript.json）必须同时包含：
@@ -91,6 +91,7 @@ const TRANSACTION_HEADERS = [
   'Notes',
   'Operator',
   'Created At',
+  'Provider',
 ];
 
 const TRANSACTION_TYPES = ['Initial', 'Upgrade', 'Renewal', 'Refund'];
@@ -1474,6 +1475,35 @@ function detectScreenshotMime(bytes) {
   return '';
 }
 
+var SCREENSHOT_PROVIDERS = ['Claude', 'ChatGPT', 'Gemini', 'Grok', 'TBD'];
+
+function screenshotProviderToken(provider) {
+  var raw = String(provider || '').replace(/^\s+|\s+$/g, '');
+  if (!raw) return '';
+  for (var i = 0; i < SCREENSHOT_PROVIDERS.length; i++) {
+    if (SCREENSHOT_PROVIDERS[i].toLowerCase() === raw.toLowerCase()) {
+      raw = SCREENSHOT_PROVIDERS[i];
+      break;
+    }
+  }
+  return raw
+    .replace(/\s+/g, '-')
+    .replace(/[^A-Za-z0-9._-]/g, '')
+    .replace(/-+/g, '-')
+    .replace(/^[.\-_]+|[.\-_]+$/g, '')
+    .slice(0, 40);
+}
+
+function resolveScreenshotProvider(data) {
+  var explicit = String((data && data.provider) || '').replace(/^\s+|\s+$/g, '');
+  if (explicit) return explicit;
+  var plan = String((data && data.plan) || '').replace(/^\s+|\s+$/g, '');
+  for (var i = 0; i < SCREENSHOT_PROVIDERS.length; i++) {
+    if (SCREENSHOT_PROVIDERS[i].toLowerCase() === plan.toLowerCase()) return plan;
+  }
+  return '';
+}
+
 function screenshotExtension(mime) {
   if (mime === 'image/png') return 'png';
   if (mime === 'image/webp') return 'webp';
@@ -1517,6 +1547,7 @@ function savePaymentScreenshotFile(data, recordId, kind) {
     .slice(0, 20);
   const planSource = String((data && (data.planDetail || data.plan)) || '')
     .replace(/^\s+|\s+$/g, '');
+  const providerToken = screenshotProviderToken(resolveScreenshotProvider(data));
   const planToken = planSource
     .replace(/\s+/g, '-')
     .replace(/[^A-Za-z0-9._-]/g, '')
@@ -1526,7 +1557,8 @@ function savePaymentScreenshotFile(data, recordId, kind) {
   const monthKey = billingMonthKey(data && data.startDate);
   let monthPart = monthKey;
   if (kindToken) monthPart += '-' + kindToken;
-  if (planToken) monthPart += '-' + planToken;
+  if (providerToken) monthPart += '-' + providerToken;
+  if (planToken && planToken.toLowerCase() !== providerToken.toLowerCase()) monthPart += '-' + planToken;
   const fileName =
     monthPart +
     '_' +
@@ -1853,7 +1885,8 @@ function readPricingSheet() {
 function ensureTransactionsSheet() {
   const sheet = ensureSheet(TRANSACTIONS_SHEET_NAME, TRANSACTION_HEADERS);
   const headerJ = String(sheet.getRange(1, 10).getValue() || '');
-  if (headerJ !== TRANSACTION_HEADERS[9]) {
+  const headerN = String(sheet.getRange(1, TRANSACTION_HEADERS.length).getValue() || '');
+  if (headerJ !== TRANSACTION_HEADERS[9] || headerN !== TRANSACTION_HEADERS[TRANSACTION_HEADERS.length - 1]) {
     styleHeaderRow(sheet, TRANSACTION_HEADERS);
   }
   return sheet;
@@ -2028,6 +2061,7 @@ function transactionToRow(tx) {
     String(tx.notes || ''),
     String(tx.operator || ''),
     String(tx.createdAt || ''),
+    String(tx.provider || ''),
   ];
 }
 
@@ -2047,6 +2081,8 @@ function rowToTransaction(row) {
     notes: formatCellAsText(row && row[10]).trim(),
     operator: formatCellAsText(row && row[11]).trim(),
     createdAt: formatCellAsText(row && row[12]).trim(),
+    // Column N (Provider) is absent on legacy 13-column rows.
+    provider: formatCellAsText(row && row[13]).trim(),
     synthetic: false,
   });
 }
@@ -2115,6 +2151,7 @@ function buildBaselineInitial(record) {
     notes: '尚未写入公司实收流水，暂按订单成交价显示',
     operator: '',
     createdAt: record.createdAt || '',
+    provider: record.plan || '',
     synthetic: true,
   };
 }
@@ -2345,6 +2382,7 @@ function resolveTransactionScreenshots(data, record, transactionId, existingUrl)
         deliveryEmail: (record && record.deliveryEmail) || '',
         orderId: record && record.id,
         id: record && record.id,
+        provider: (record && record.plan) || '',
         plan: (data && data.plan) || (record && (record.planDetail || record.plan)) || '',
         startDate: isoToDdMmYyyy(data && data.transactionDate) || record.startDate,
       },
@@ -2360,7 +2398,7 @@ function resolveTransactionScreenshots(data, record, transactionId, existingUrl)
 
 function writeTransactionRow(sheet, rowIndex, tx) {
   const range = sheet.getRange(rowIndex, 1, 1, TRANSACTION_HEADERS.length);
-  range.setNumberFormats([['@', '@', '@', '@', '@', '@', '0.##', '@', '@', '@', '@', '@', '@']]);
+  range.setNumberFormats([['@', '@', '@', '@', '@', '@', '0.##', '@', '@', '@', '@', '@', '@', '@']]);
   range.setValues([transactionToRow(tx)]);
 }
 
@@ -2743,6 +2781,7 @@ function maybeLogInitialTransaction(record, actor, refundOffset) {
       notes: '订单首付',
       operator: actor || record.updatedBy || '',
       createdAt: new Date().toISOString(),
+      provider: record.plan || '',
     };
     writeNewTransaction(tx);
     return { ok: true, transaction: tx };
@@ -2780,6 +2819,7 @@ function maybeLogInitialTransaction(record, actor, refundOffset) {
     ),
     operator: actor || record.updatedBy || '',
     createdAt: new Date().toISOString(),
+    provider: record.plan || '',
   };
   writeNewTransaction(initial);
 
@@ -2799,6 +2839,7 @@ function maybeLogInitialTransaction(record, actor, refundOffset) {
       notes: buildOffsetRefundNotes(record),
       operator: actor || record.updatedBy || '',
       createdAt: new Date().toISOString(),
+      provider: sourceRecord.plan || '',
     };
     writeNewTransaction(refundTx);
   } catch (err) {
@@ -2902,6 +2943,7 @@ function addTransaction(payload, actor) {
     notes: validated.data.notes || '',
     operator: actor || '',
     createdAt: new Date().toISOString(),
+    provider: record.plan || '',
   });
   const sheet = ensureTransactionsSheet();
   const nextRow = Math.max(sheet.getLastRow() + 1, 2);
@@ -2986,6 +3028,7 @@ function updateTransactionRow(id, payload, actor) {
     notes: validated.data.notes || '',
     operator: actor || existing.operator || '',
     createdAt: existing.createdAt,
+    provider: existing.provider || record.plan || '',
   });
   const sheet = ensureTransactionsSheet();
   const lastRow = sheet.getLastRow();

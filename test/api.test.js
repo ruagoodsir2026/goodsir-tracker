@@ -445,7 +445,7 @@ test('Screenshot folder names, billing month, and nested paths are sanitized', (
     },
     { recordId: 'GS-1', ext: 'png', kind: 'initial' }
   );
-  assert.match(deliveredPath, /^tanaidchristine1@gmail\.com\/2026-12-initial-Max_GS-1_\d+_[a-f0-9]+\.png$/);
+  assert.match(deliveredPath, /^tanaidchristine1@gmail\.com\/2026-12-initial-Claude-Max_GS-1_\d+_[a-f0-9]+\.png$/);
 
   const fallbackPath = buildScreenshotRelativePath(
     {
@@ -512,7 +512,7 @@ test('Local screenshot store writes delivery-email folders and unassigned fallba
     );
     assert.match(
       url,
-      /^\/uploads\/screenshots\/tanaidchristine1%40gmail\.com\/2026-12-initial-Max_GS-NEST-1_\d+_[a-f0-9]+\.png$/
+      /^\/uploads\/screenshots\/tanaidchristine1%40gmail\.com\/2026-12-initial-Claude-Max_GS-NEST-1_\d+_[a-f0-9]+\.png$/
     );
 
     const relativePath = screenshotRelativePathFromUrl(url);
@@ -522,7 +522,7 @@ test('Local screenshot store writes delivery-email folders and unassigned fallba
       path.relative(dir, savedPath),
       path.join('tanaidchristine1@gmail.com', path.basename(savedPath))
     );
-    assert.match(path.basename(savedPath), /^2026-12-initial-Max_GS-NEST-1_\d+_[a-f0-9]+\.png$/);
+    assert.match(path.basename(savedPath), /^2026-12-initial-Claude-Max_GS-NEST-1_\d+_[a-f0-9]+\.png$/);
 
     const fallbackUrl = store.save(
       {
@@ -572,7 +572,7 @@ test('Local screenshot store writes delivery-email folders and unassigned fallba
     assert.equal(laterFiles.length, firstFiles.length + 1);
     assert.ok(store.resolveFile(screenshotRelativePathFromUrl(url)));
     assert.ok(store.resolveFile(screenshotRelativePathFromUrl(secondUrl)));
-    assert.match(path.basename(screenshotRelativePathFromUrl(secondUrl)), /^2027-01-initial-Ultra_/);
+    assert.match(path.basename(screenshotRelativePathFromUrl(secondUrl)), /^2027-01-initial-Claude-Ultra_/);
 
     const legacyDir = path.join(dir, 'shot@example.com', 'Claude - Pro');
     fs.mkdirSync(legacyDir, { recursive: true });
@@ -853,12 +853,12 @@ test('Warranty Tier and payment screenshot upload persist, and edits without a n
     assert.match(
       created.paymentScreenshot,
       new RegExp(
-        `^/uploads/screenshots/unassigned/${created.id}/2026-12-initial-Pro_[A-Za-z0-9_-]+_\\d+_[a-f0-9]+\\.png$`
+        `^/uploads/screenshots/unassigned/${created.id}/2026-12-initial-Claude-Pro_[A-Za-z0-9_-]+_\\d+_[a-f0-9]+\\.png$`
       )
     );
     assert.equal(created.paymentScreenshotData, undefined);
     const createdRelative = screenshotRelativePathFromUrl(created.paymentScreenshot);
-    assert.ok(createdRelative.startsWith(`unassigned/${created.id}/2026-12-initial-Pro_`));
+    assert.ok(createdRelative.startsWith(`unassigned/${created.id}/2026-12-initial-Claude-Pro_`));
     assert.ok(fs.existsSync(path.join(screenshotDir, createdRelative)));
 
     const imgRes = await fetch(`${baseUrl}${created.paymentScreenshot}`, {
@@ -920,7 +920,7 @@ test('Warranty Tier and payment screenshot upload persist, and edits without a n
     assert.match(
       replaced.paymentScreenshot,
       new RegExp(
-        `^/uploads/screenshots/unassigned/${created.id}/2027-01-initial-Max_[A-Za-z0-9_-]+_\\d+_[a-f0-9]+\\.png$`
+        `^/uploads/screenshots/unassigned/${created.id}/2027-01-initial-Claude-Max_[A-Za-z0-9_-]+_\\d+_[a-f0-9]+\\.png$`
       )
     );
     assert.notEqual(replaced.paymentScreenshot, created.paymentScreenshot);
@@ -1177,24 +1177,25 @@ test('GET /api/pricing requires login and returns parsed local preview pricing',
 test('Pricing catalog extracts official price and commission for company net received', () => {
   const preview = buildLocalPreviewPricing();
   const catalog = extractPlanCatalog(preview);
-  assert.equal(catalog.Pro.commission, 30);
-  assert.equal(catalog.Pro.prices.No, 249);
-  assert.equal(catalog.Pro.prices.Yes, 379);
-  assert.equal(catalog.Max.prices.No, 1199);
-  assert.equal(catalog.Ultra.prices.Yes, 3999);
+  assert.equal(catalog.Claude.Pro.commission, 30);
+  assert.equal(catalog.Claude.Pro.prices.No, 249);
+  assert.equal(catalog.Claude.Pro.prices.Yes, 379);
+  assert.equal(catalog.Claude.Max.prices.No, 1199);
+  assert.equal(catalog.Claude.Ultra.prices.Yes, 3999);
 
-  assert.deepEqual(lookupOfficialCompanyNet(preview, 'Pro', 'No'), {
+  assert.deepEqual(lookupOfficialCompanyNet(preview, 'Claude', 'Pro', 'No'), {
+    provider: 'Claude',
     planDetail: 'Pro',
     warrantyTier: 'No',
     officialPrice: 249,
     commission: 30,
     companyReceivedAmount: 219,
   });
-  assert.equal(lookupOfficialCompanyNet(preview, 'Pro', 'Yes').companyReceivedAmount, 349);
-  assert.equal(lookupOfficialCompanyNet(preview, 'Max', 'No').companyReceivedAmount, 1099);
-  assert.equal(lookupOfficialCompanyNet(preview, 'Max', 'Yes').companyReceivedAmount, 1799);
-  assert.equal(lookupOfficialCompanyNet(preview, 'Ultra', 'No').companyReceivedAmount, 2149);
-  assert.equal(lookupOfficialCompanyNet(preview, 'Ultra', 'Yes').companyReceivedAmount, 3849);
+  assert.equal(lookupOfficialCompanyNet(preview, 'Claude', 'Pro', 'Yes').companyReceivedAmount, 349);
+  assert.equal(lookupOfficialCompanyNet(preview, 'Claude', 'Max', 'No').companyReceivedAmount, 1099);
+  assert.equal(lookupOfficialCompanyNet(preview, 'Claude', 'Max', 'Yes').companyReceivedAmount, 1799);
+  assert.equal(lookupOfficialCompanyNet(preview, 'Claude', 'Ultra', 'No').companyReceivedAmount, 2149);
+  assert.equal(lookupOfficialCompanyNet(preview, 'Claude', 'Ultra', 'Yes').companyReceivedAmount, 3849);
 
   const live = parsePricingSheetValues([
     ['GoodSir Official Sales Pricing', '', '', '', ''],
@@ -1203,7 +1204,7 @@ test('Pricing catalog extracts official price and commission for company net rec
     ['Pro', '259', '389', '35', 'updated'],
     ['Max', '1299', '1999', '110', 'updated'],
   ]);
-  const liveNet = lookupOfficialCompanyNet({ sections: live.sections }, 'Pro', 'Yes');
+  const liveNet = lookupOfficialCompanyNet({ sections: live.sections }, 'Claude', 'Pro', 'Yes');
   assert.equal(liveNet.officialPrice, 389);
   assert.equal(liveNet.commission, 35);
   assert.equal(liveNet.companyReceivedAmount, 354);

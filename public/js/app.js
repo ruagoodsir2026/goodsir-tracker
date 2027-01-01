@@ -1,4 +1,5 @@
 (() => {
+  const OS = window.GoodSirOrderStatus;
   const GOODSIR_QUIPS = [
     '账目清爽，续费不漏。',
     '好先生提醒：记得看看 5 天内即将续费的账号。',
@@ -1544,8 +1545,9 @@
       deliveryEmail: delivered === '是' ? String(fd.get('deliveryEmail') ?? '').trim() : '',
       accountStatus:
         delivered === '是' ? String(fd.get('accountStatus') ?? '').trim().toUpperCase() : '',
-      startDate: String(fd.get('startDate') ?? '').trim(),
-      nextRenewalDate: String(fd.get('nextRenewalDate') ?? '').trim(),
+      // Native <input type="date"> yields YYYY-MM-DD; sheets store DD/MM/YYYY. Blank -> '0' (pending).
+      startDate: OS.inputValueToSheetDate(fd.get('startDate')),
+      nextRenewalDate: OS.inputValueToSheetDate(fd.get('nextRenewalDate')),
       warrantyTier: String(fd.get('warrantyTier') ?? '').trim(),
       companyReceivedAmount: String(
         (formEl.querySelector('[name="companyReceivedAmount"]') || {}).value ??
@@ -1613,14 +1615,14 @@
       }
     }
     if (!values.startDate) {
-      errors.startDate = '请填写方案开始时间（DD/MM/YYYY 或 0）';
+      errors.startDate = '请选择方案开始时间';
     } else if (!isValidStartDate(values.startDate)) {
-      errors.startDate = '格式需为有效日期 DD/MM/YYYY（如 09/12/2026），不确定请填 0';
+      errors.startDate = '请选择有效的方案开始时间';
     }
     if (!values.nextRenewalDate) {
-      errors.nextRenewalDate = '请填写下次续费时间（DD/MM/YYYY 或 0）';
+      errors.nextRenewalDate = '请选择下次续费时间';
     } else if (!isValidStartDate(values.nextRenewalDate)) {
-      errors.nextRenewalDate = '格式需为有效日期 DD/MM/YYYY（如 09/01/2027），不确定请填 0';
+      errors.nextRenewalDate = '请选择有效的下次续费时间';
     }
     if (!['Yes', 'No'].includes(values.warrantyTier)) {
       errors.warrantyTier = '请选择 Warranty Tier（包退款 / 不退款）';
@@ -2144,8 +2146,8 @@
     $('edit-price').value = String(record.price ?? 0);
     $('edit-currency').value = record.currency || 'CNY';
     $('edit-deliveryEmail').value = record.deliveryEmail || '';
-    $('edit-startDate').value = record.startDate || '0';
-    $('edit-nextRenewalDate').value = record.nextRenewalDate || '0';
+    $('edit-startDate').value = OS.sheetDateToInputValue(record.startDate);
+    $('edit-nextRenewalDate').value = OS.sheetDateToInputValue(record.nextRenewalDate);
 
     const selectedPlan = ALLOWED_PLANS.includes(record.plan) ? record.plan : 'TBD';
     form.querySelectorAll('input[name="plan"]').forEach((r) => {
@@ -2329,12 +2331,66 @@
     if (kpiCard) {
       kpiCard.classList.toggle('kpi-active', active);
     }
+    const unpaidCard = $('kpi-unpaid-card');
+    if (unpaidCard) unpaidCard.classList.toggle('kpi-active', state.filters.paid === '否');
+  }
+
+  // --- Effective payment status (overdue renewal => 未支付) & active ON delta ---
+  const ON_SNAPSHOT_KEY = 'goodsir_on_snapshots_v1';
+
+  function todayYmd() {
+    return OS.todayYmdHK();
+  }
+
+  function getEffectivePaid(record) {
+    return OS.getEffectivePaidStatus(record, todayYmd());
+  }
+
+  function renderPaidBadgeHtml(record, withPrefix) {
+    const prefix = withPrefix ? '支付：' : '';
+    if (OS.isOrderOverdueUnpaid(record, todayYmd())) {
+      return `<span class="yn-badge yn-overdue" title="已过下次续费时间且账号仍为 ON，自动视为未支付">${prefix}逾期未续费</span>`;
+    }
+    const paid = getEffectivePaid(record) === '是';
+    if (withPrefix) {
+      return `<span class="yn-badge ${paid ? 'yn-yes' : 'yn-no'}">支付：${paid ? '是' : '未支付'}</span>`;
+    }
+    return `<span class="yn-badge ${paid ? 'yn-yes' : 'yn-no'}">${paid ? '是' : '未支付'}</span>`;
+  }
+
+  function readOnSnapshots() {
+    try {
+      const raw = localStorage.getItem(ON_SNAPSHOT_KEY);
+      const parsed = raw ? JSON.parse(raw) : {};
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function saveTodayOnSnapshot(today, onCount) {
+    try {
+      const snaps = readOnSnapshots();
+      if (snaps[today] === onCount) return snaps;
+      snaps[today] = onCount;
+      // Keep only the last ~14 days.
+      const cutoff = OS.shiftYmd(today, -14);
+      Object.keys(snaps).forEach((k) => {
+        if (k < cutoff) delete snaps[k];
+      });
+      localStorage.setItem(ON_SNAPSHOT_KEY, JSON.stringify(snaps));
+      return snaps;
+    } catch {
+      return readOnSnapshots();
+    }
   }
 
   function renderKpisAndBadge() {
     const total = state.records.length;
-    const paidCount = state.records.filter((r) => r.paid === '是').length;
+    const today = todayYmd();
+    const paidCount = state.records.filter((r) => getEffectivePaid(r) === '是').length;
     const unpaidCount = total - paidCount;
+    const overdueCount = state.records.filter((r) => OS.isOrderOverdueUnpaid(r, today)).length;
     const deliveredCount = state.records.filter((r) => r.delivered === '是').length;
     const undeliveredCount = total - deliveredCount;
     const paidUndelivered = state.records.filter((r) => r.paid === '是' && r.delivered === '否').length;
@@ -2350,11 +2406,25 @@
     $('mobile-records-count-badge').textContent = String(total);
     $('kpi-total').textContent = String(total);
     $('kpi-tbd-sub').textContent =
-      `Claude ${claudeCount} · Gemini ${geminiCount} · GPT ${chatgptCount} · Grok ${grokCount}${tbdCount ? ` · TBD ${tbdCount}` : ''}`;
-    $('kpi-paid').textContent = String(paidCount);
-    $('kpi-unpaid-sub').textContent = `未支付 ${unpaidCount}`;
-    $('kpi-delivered').textContent = String(deliveredCount);
-    $('kpi-undelivered-sub').textContent = `未交付 ${undeliveredCount}`;
+      `Claude ${claudeCount} · Gemini ${geminiCount} · GPT ${chatgptCount} · Grok ${grokCount}${tbdCount ? ` · TBD ${tbdCount}` : ''} · 已交付 ${deliveredCount} / 未交付 ${undeliveredCount}`;
+    $('kpi-unpaid').textContent = String(unpaidCount);
+    $('kpi-unpaid-sub').textContent =
+      overdueCount > 0 ? `逾期未续费 ${overdueCount} · 已支付 ${paidCount}` : `已支付 ${paidCount}`;
+    const unpaidCard = $('kpi-unpaid-card');
+    if (unpaidCard) unpaidCard.classList.toggle('kpi-active', state.filters.paid === '否');
+
+    const snapshots = readOnSnapshots();
+    const onDelta = OS.computeActiveOnDelta(state.records, today, snapshots);
+    saveTodayOnSnapshot(today, onDelta.currentOn);
+    $('kpi-active-on').textContent = String(onDelta.currentOn);
+    const deltaEl = $('kpi-active-delta');
+    deltaEl.textContent = onDelta.label;
+    deltaEl.classList.toggle('kpi-delta-up', onDelta.delta > 0);
+    deltaEl.classList.toggle('kpi-delta-down', onDelta.delta < 0);
+    deltaEl.title =
+      onDelta.source === 'snapshot'
+        ? `昨日结束时 ON ${onDelta.yesterdayOn}（本机记录）`
+        : `昨日 ON 约 ${onDelta.yesterdayOn}（按创建/更新时间估算）`;
     $('kpi-renewal-count').textContent = String(upcomingCount);
     $('filter-renewal-badge').textContent = String(upcomingCount);
     $('kpi-renewal-sub').textContent =
@@ -2380,7 +2450,7 @@
     let list = state.records.filter((r) => {
       if (state.filters.upcomingRenewal && !isUpcomingRenewal(r)) return false;
       if (state.filters.plan !== 'ALL' && r.plan !== state.filters.plan) return false;
-      if (state.filters.paid !== 'ALL' && r.paid !== state.filters.paid) return false;
+      if (state.filters.paid !== 'ALL' && getEffectivePaid(r) !== state.filters.paid) return false;
       if (state.filters.delivered !== 'ALL' && r.delivered !== state.filters.delivered) return false;
       if (q) {
         const hay = [
@@ -3008,7 +3078,7 @@
     renderTxSyncPlanSelector(record);
     txSyncPricePlaceholder(record);
     if ($('tx-sync-price')) $('tx-sync-price').value = '';
-    $('tx-sync-renewal').value = record.nextRenewalDate || '';
+    $('tx-sync-renewal').value = OS.sheetDateToInputValue(record.nextRenewalDate);
     $('tx-sync-parent').checked = false;
     document.querySelectorAll('#tx-form input[name="txType"]').forEach((input) => {
       input.checked = input.value === 'Upgrade';
@@ -3099,7 +3169,8 @@
       notes: $('tx-notes').value.trim(),
       syncParent: Boolean($('tx-sync-parent').checked && (type === 'Upgrade' || type === 'Renewal')),
       syncPlanDetail: $('tx-sync-plan').value.trim(),
-      syncNextRenewalDate: $('tx-sync-renewal').value.trim(),
+      // Blank keeps the order's current renewal date; otherwise convert YYYY-MM-DD -> DD/MM/YYYY.
+      syncNextRenewalDate: OS.inputValueToSheetDate($('tx-sync-renewal').value, ''),
       syncPrice: syncChecked ? syncPriceRaw : '',
     };
     if (pending.length) {
@@ -3336,9 +3407,7 @@
             <td class="cell-price">${priceHtml}${renderTxBadgeHtml(r)}</td>
             <td class="cell-mono"><strong>${escapeHtml(r.currency)}</strong></td>
             <td>
-              <span class="yn-badge ${r.paid === '是' ? 'yn-yes' : 'yn-no'}">
-                ${r.paid === '是' ? '是' : '否'}
-              </span>
+              ${renderPaidBadgeHtml(r, false)}
             </td>
             <td>
               <span class="yn-badge ${r.delivered === '是' ? 'yn-yes' : 'yn-no'}">
@@ -3439,7 +3508,7 @@
             </div>
 
             <div class="mc-chip-row">
-              <span class="yn-badge ${r.paid === '是' ? 'yn-yes' : 'yn-no'}">支付：${r.paid === '是' ? '是' : '否'}</span>
+              ${renderPaidBadgeHtml(r, true)}
               <span class="yn-badge ${isDelivered ? 'yn-yes' : 'yn-no'}">交付：${isDelivered ? '是' : '否'}</span>
               ${refundHtml}
             </div>
@@ -3826,7 +3895,7 @@
       if (todayBtn) {
         const input = $(todayBtn.dataset.setToday);
         if (input) {
-          input.value = getTodayDDMMYYYY();
+          input.value = input.type === 'date' ? OS.todayYmdHK() : getTodayDDMMYYYY();
           input.dispatchEvent(new Event('input', { bubbles: true }));
         }
         return;
@@ -3837,7 +3906,10 @@
         const targetInput = $(plusMonthBtn.dataset.plusMonthFor);
         const baseInput = $(plusMonthBtn.dataset.baseDate);
         if (targetInput) {
-          targetInput.value = addOneMonthFromDDMMYYYY(baseInput ? baseInput.value : '');
+          const baseRaw = baseInput ? baseInput.value : '';
+          const baseSheet = baseInput && baseInput.type === 'date' ? OS.inputValueToSheetDate(baseRaw, '') : baseRaw;
+          const plusSheet = addOneMonthFromDDMMYYYY(baseSheet);
+          targetInput.value = targetInput.type === 'date' ? OS.sheetDateToInputValue(plusSheet) : plusSheet;
           targetInput.dispatchEvent(new Event('input', { bubbles: true }));
         }
         return;
@@ -3907,6 +3979,12 @@
     // Filters & Upcoming Renewal Toggle
     $('filter-upcoming-renewal-btn').addEventListener('click', toggleUpcomingRenewalFilter);
     $('kpi-renewal-card').addEventListener('click', toggleUpcomingRenewalFilter);
+    $('kpi-unpaid-card').addEventListener('click', () => {
+      state.filters.paid = state.filters.paid === '否' ? 'ALL' : '否';
+      $('filter-paid').value = state.filters.paid;
+      renderKpisAndBadge();
+      renderRecordsTable();
+    });
 
     $('search-input').addEventListener('input', (e) => {
       state.filters.search = e.target.value;

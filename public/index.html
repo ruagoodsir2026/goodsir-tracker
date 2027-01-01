@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Noto+Serif+SC:wght@500;700;900&family=Playfair+Display:ital,wght@0,600;0,800;1,600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./css/style.css?v=26" />
+  <link rel="stylesheet" href="./css/style.css?v=27" />
 </head>
 <body>
   <!-- Toast Notifications -->
@@ -627,18 +627,12 @@
                     <button type="button" class="mini-helper-btn" data-set-today="reg-startDate">
                       今天
                     </button>
-                    <button type="button" class="mini-helper-btn" data-set-target="reg-startDate" data-set-value="0">
-                      填 0
-                    </button>
                   </div>
                 </div>
                 <input
                   id="reg-startDate"
                   name="startDate"
-                  type="text"
-                  inputmode="numeric"
-                  placeholder="DD/MM/YYYY 或 0"
-                  required
+                  type="date"
                 />
                 <span class="field-error" data-error-for="startDate"></span>
               </div>
@@ -652,18 +646,12 @@
                     <button type="button" class="mini-helper-btn" data-plus-month-for="reg-nextRenewalDate" data-base-date="reg-startDate">
                       +1个月
                     </button>
-                    <button type="button" class="mini-helper-btn" data-set-target="reg-nextRenewalDate" data-set-value="0">
-                      填 0
-                    </button>
                   </div>
                 </div>
                 <input
                   id="reg-nextRenewalDate"
                   name="nextRenewalDate"
-                  type="text"
-                  inputmode="numeric"
-                  placeholder="DD/MM/YYYY 或 0"
-                  required
+                  type="date"
                 />
                 <span class="field-error" data-error-for="nextRenewalDate"></span>
               </div>
@@ -765,15 +753,15 @@
             <strong class="kpi-value" id="kpi-total">0</strong>
             <span class="kpi-sub" id="kpi-tbd-sub">Claude 0 · Gemini 0 · GPT 0 · Grok 0</span>
           </div>
-          <div class="kpi-card">
-            <span class="kpi-label">已支付</span>
-            <strong class="kpi-value kpi-green" id="kpi-paid">0</strong>
-            <span class="kpi-sub" id="kpi-unpaid-sub">未支付 0</span>
-          </div>
-          <div class="kpi-card">
-            <span class="kpi-label">已交付</span>
-            <strong class="kpi-value kpi-gold" id="kpi-delivered">0</strong>
-            <span class="kpi-sub" id="kpi-undelivered-sub">未交付 0</span>
+          <button type="button" id="kpi-unpaid-card" class="kpi-card kpi-card-action" title="点击快速筛选未支付（含逾期未续费）的订单">
+            <span class="kpi-label">未支付</span>
+            <strong class="kpi-value kpi-amber" id="kpi-unpaid">0</strong>
+            <span class="kpi-sub" id="kpi-unpaid-sub">已支付 0</span>
+          </button>
+          <div class="kpi-card" id="kpi-active-card">
+            <span class="kpi-label">活跃账号 (ON)</span>
+            <strong class="kpi-value kpi-green" id="kpi-active-on">0</strong>
+            <span class="kpi-sub kpi-delta" id="kpi-active-delta">较昨日 持平</span>
           </div>
           <button type="button" id="kpi-renewal-card" class="kpi-card kpi-card-action" title="点击快速筛选 5 天内即将续费的账号">
             <span class="kpi-label">即将续费（5天内）</span>
@@ -1348,10 +1336,9 @@
                 <label for="edit-startDate">方案开始时间 <span class="req-badge">必填</span></label>
                 <div class="helper-btn-row">
                   <button type="button" class="mini-helper-btn" data-set-today="edit-startDate">今天</button>
-                  <button type="button" class="mini-helper-btn" data-set-target="edit-startDate" data-set-value="0">填 0</button>
                 </div>
               </div>
-              <input id="edit-startDate" name="startDate" type="text" inputmode="numeric" placeholder="DD/MM/YYYY 或 0" required />
+              <input id="edit-startDate" name="startDate" type="date" />
               <span class="field-error" data-edit-error-for="startDate"></span>
             </div>
 
@@ -1360,10 +1347,9 @@
                 <label for="edit-nextRenewalDate">下次续费时间 <span class="req-badge">必填</span></label>
                 <div class="helper-btn-row">
                   <button type="button" class="mini-helper-btn" data-plus-month-for="edit-nextRenewalDate" data-base-date="edit-startDate">+1个月</button>
-                  <button type="button" class="mini-helper-btn" data-set-target="edit-nextRenewalDate" data-set-value="0">填 0</button>
                 </div>
               </div>
-              <input id="edit-nextRenewalDate" name="nextRenewalDate" type="text" inputmode="numeric" placeholder="DD/MM/YYYY 或 0" required />
+              <input id="edit-nextRenewalDate" name="nextRenewalDate" type="date" />
               <span class="field-error" data-edit-error-for="nextRenewalDate"></span>
             </div>
           </div>
@@ -1510,7 +1496,7 @@
               </div>
               <div class="field-group">
                 <label for="tx-sync-renewal">同步后的下次续费时间</label>
-                <input id="tx-sync-renewal" type="text" inputmode="numeric" placeholder="DD/MM/YYYY 或 0" />
+                <input id="tx-sync-renewal" type="date" />
               </div>
             </div>
           </div>
@@ -1672,7 +1658,8 @@
     </div>
   </div>
 
-  <script src="./js/config.js?v=26" defer></script>
-  <script src="./js/app.js?v=26" defer></script>
+  <script src="./js/config.js?v=27" defer></script>
+  <script src="./js/order-status.js?v=27" defer></script>
+  <script src="./js/app.js?v=27" defer></script>
 </body>
 </html>
